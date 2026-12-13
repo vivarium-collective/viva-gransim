@@ -18,7 +18,8 @@ _EMIT = {
 
 
 def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
-                        init_resting, kill_prob_m1, interval):
+                        init_resting, kill_prob_m1, interval, tcell_arrival_tick,
+                        ext_clearance):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -29,6 +30,8 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "seed": int(seed),
                 "init_resting": int(init_resting),
                 "kill_prob_m1": float(kill_prob_m1),
+                "tcell_arrival_tick": int(tcell_arrival_tick),
+                "ext_clearance": float(ext_clearance),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -75,12 +78,18 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
         "init_resting": {"type": "integer", "default": 50, "description": "Initial resting macrophages"},
         "kill_prob_m1": {"type": "float", "default": 0.9, "description": "M1 per-tick Mtb kill probability"},
         "interval": {"type": "float", "default": 60.0, "description": "Minutes advanced per composite tick"},
+        "tcell_arrival_tick": {"type": "integer", "default": 30,
+                               "description": "Tick at which adaptive (CD4/Tgam) immunity begins recruiting; "
+                                              "set beyond the run to model CD4 depletion"},
+        "ext_clearance": {"type": "float", "default": 0.0,
+                          "description": "Basal per-tick clearance of free extracellular Mtb (0 = off)"},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
-                  drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0):
+                  drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
+                  tcell_arrival_tick=30, ext_clearance=0.0):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
-        interval=interval,
+        interval=interval, tcell_arrival_tick=tcell_arrival_tick, ext_clearance=ext_clearance,
     )

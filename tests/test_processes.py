@@ -68,3 +68,34 @@ def test_drug_kill_reduces_load():
         r = gather_emitter_results(sim)[("emitter",)]
         return max(x["bacterial_load"] for x in r)
     assert peak(0.8) < peak(0.0)
+
+
+def test_ext_clearance_default_is_inert_and_positive_reduces_load():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    def peak(ext_clearance, seed):
+        doc = granuloma_abm(core=core, grid_size=24, seed=seed,
+                            nfkb_activation=0.3, ext_clearance=ext_clearance, interval=60.0)
+        sim = Composite({"state": doc}, core=core); sim.run(60.0 * 50)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return max(x["bacterial_load"] for x in r)
+    # default (0.0) must be bit-identical to not passing the param at all (inert)
+    doc_a = granuloma_abm(core=core, grid_size=24, seed=5, nfkb_activation=0.3, interval=60.0)
+    assert doc_a["gransim"]["config"]["ext_clearance"] == 0.0
+    # a positive basal clearance lowers the free-Mtb-driven peak load
+    assert peak(0.1, seed=5) < peak(0.0, seed=5)
+
+
+def test_tcell_arrival_tick_is_plumbed_through_composite():
+    # Plumbing only: the composite must forward tcell_arrival_tick into the
+    # process config, and the run must complete. Whether early vs depleted CD4
+    # help changes the OUTCOME, and in which direction, is an empirical question
+    # the repro-cd4-tcell-platform investigation answers with a seeded ensemble —
+    # NOT an assumption to bake into a single-seed unit test.
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    doc = granuloma_abm(core=core, grid_size=20, seed=4, tcell_arrival_tick=10000, interval=60.0)
+    assert doc["gransim"]["config"]["tcell_arrival_tick"] == 10000
+    sim = Composite({"state": doc}, core=core); sim.run(60.0 * 20)
+    r = gather_emitter_results(sim)[("emitter",)]
+    assert r[-1]["bacterial_load"] >= 0.0

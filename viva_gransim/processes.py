@@ -86,10 +86,16 @@ class GranSimReproductionProcess(Process):
         # growth outpaces resting-macrophage killing, so only M1 activation contains it.
         "mtb_growth_intra": {"_type": "float", "_default": 0.08},
         "mtb_growth_ext": {"_type": "float", "_default": 0.02},
+        # basal extracellular Mtb clearance per tick (innate/drainage/neutrophil-
+        # mediated removal of FREE bacteria, independent of macrophage uptake).
+        # Default 0.0 preserves the original dynamics exactly; a positive value
+        # dampens the heavy stochastic-escape tail that free Mtb growth produces.
+        "ext_clearance": {"_type": "float", "_default": 0.0},
         "burst_threshold": {"_type": "float", "_default": 20.0},
         "chronic_threshold": {"_type": "float", "_default": 10.0},
         # macrophage actions (per-encounter probabilities)
         "phagocytose_prob": {"_type": "float", "_default": 0.5},
+        "phagocytose_fraction": {"_type": "float", "_default": 0.5},  # resting-macrophage local clearance
         "kill_prob_m1": {"_type": "float", "_default": 0.9},
         "kill_prob_resting": {"_type": "float", "_default": 0.05},
         "kill_fraction": {"_type": "float", "_default": 0.5},   # fraction of intra Mtb cleared per kill
@@ -254,8 +260,10 @@ class GranSimReproductionProcess(Process):
         self._tnf = self._diffuse(self._tnf, c["diffusion"], c["degrade"])
         self._chemokine = self._diffuse(self._chemokine, c["diffusion"], c["degrade"])
 
-        # 2) extracellular Mtb grow
+        # 2) extracellular Mtb grow, then basal clearance of free bacteria
         self._ext_mtb *= (1.0 + c["mtb_growth_ext"])
+        if c["ext_clearance"] > 0.0:
+            self._ext_mtb *= (1.0 - min(1.0, c["ext_clearance"]))
 
         # 3) adaptive immunity: recruit T cells to the chemokine field after a delay
         if self._tick >= int(c["tcell_arrival_tick"]):
@@ -292,14 +300,24 @@ class GranSimReproductionProcess(Process):
             if state in (M_RESTING, M_ACTIVATED, M_ALTERNATIVE):
                 r, cc = self._gradient_step(r, cc, self._chemokine)
 
-            # phagocytosis of local extracellular Mtb by resting / M1 macrophages
+            # phagocytosis of local extracellular Mtb by resting / M1 macrophages.
+            # Mass-action clearance (a fraction of the local pool), not a fixed cap:
+            # an activated macrophage must be able to out-clear multiplicative
+            # extracellular growth, or no amount of M1 polarization can contain the
+            # lesion. A resting phagocyte internalizes the bacteria (becomes infected);
+            # an M1 phagocyte clears them to its efficient intracellular killing.
             if state in (M_RESTING, M_ACTIVATED) and self._ext_mtb[r, cc] > 0.0:
                 if rng.random() < c["phagocytose_prob"]:
-                    taken = min(self._ext_mtb[r, cc], 1.0)
+                    frac = c["kill_prob_m1"] if state == M_ACTIVATED else c["phagocytose_fraction"]
+                    taken = self._ext_mtb[r, cc] * frac
                     self._ext_mtb[r, cc] -= taken
-                    intra += taken
-                    if state == M_RESTING and intra > 0:
-                        state = M_INFECTED
+                    if state == M_ACTIVATED:
+                        # activated macrophage degrades most of what it takes up
+                        intra += taken * (1.0 - c["kill_prob_m1"])
+                    else:
+                        intra += taken
+                        if intra > 0:
+                            state = M_INFECTED
 
             # intracellular Mtb growth, modulated by activation + oxygen + drug
             if intra > 0:
