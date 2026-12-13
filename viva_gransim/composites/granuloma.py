@@ -25,7 +25,9 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         init_resting, kill_prob_m1, interval, tcell_arrival_tick,
                         ext_clearance, carrying_capacity, fixed_count_killing,
                         il10_feedback=False, caseation=False,
-                        tnf_driven_nfkb=False, tnf_nfkb_k=3.0):
+                        tnf_driven_nfkb=False, tnf_nfkb_k=3.0,
+                        load_driven_tnf=False, tnf_load_ref=10.0,
+                        reversible_polarization=False, repol_prob=0.25):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -44,6 +46,10 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "caseation": bool(caseation),
                 "tnf_driven_nfkb": bool(tnf_driven_nfkb),
                 "tnf_nfkb_k": float(tnf_nfkb_k),
+                "load_driven_tnf": bool(load_driven_tnf),
+                "tnf_load_ref": float(tnf_load_ref),
+                "reversible_polarization": bool(reversible_polarization),
+                "repol_prob": float(repol_prob),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -125,13 +131,28 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
         "tnf_nfkb_k": {"type": "float", "default": 3.0,
                        "description": "Half-saturation local TNF for the TNF->NF-kB response (reuses the model's "
                                       "high-TNF scale = caseation_tnf_threshold; neutral, not fit to a curve)."},
+        "load_driven_tnf": {"type": "boolean", "default": False,
+                            "description": "TNF output scales with a macrophage's intracellular bacterial burden "
+                                           "(tnf_prod *= 1 + intra/ref). False = off (fixed tnf_secrete). True makes a "
+                                           "failing high-load lesion inflame more, supplying the load->TNF link."},
+        "tnf_load_ref": {"type": "float", "default": 10.0,
+                         "description": "Reference intracellular load for load-driven TNF (= chronic_threshold; neutral)."},
+        "reversible_polarization": {"type": "boolean", "default": False,
+                                    "description": "Bidirectional macrophage plasticity: an already-polarized mac can flip "
+                                                   "M2<->M1 each tick on the current local drives (rate repol_prob). False = "
+                                                   "off (one-way commitment). True lets a lesion whose NF-kB rises repolarize "
+                                                   "M2->M1 and recover a high R_GP."},
+        "repol_prob": {"type": "float", "default": 0.25,
+                       "description": "Per-tick repolarization rate for reversible_polarization (same scale as activate_prob)."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
                   drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
                   tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0,
                   fixed_count_killing=False, il10_feedback=False, caseation=False,
-                  tnf_driven_nfkb=False, tnf_nfkb_k=3.0):
+                  tnf_driven_nfkb=False, tnf_nfkb_k=3.0,
+                  load_driven_tnf=False, tnf_load_ref=10.0,
+                  reversible_polarization=False, repol_prob=0.25):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
@@ -139,4 +160,6 @@ def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxyge
         carrying_capacity=carrying_capacity, fixed_count_killing=fixed_count_killing,
         il10_feedback=il10_feedback, caseation=caseation,
         tnf_driven_nfkb=tnf_driven_nfkb, tnf_nfkb_k=tnf_nfkb_k,
+        load_driven_tnf=load_driven_tnf, tnf_load_ref=tnf_load_ref,
+        reversible_polarization=reversible_polarization, repol_prob=repol_prob,
     )

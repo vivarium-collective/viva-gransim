@@ -174,6 +174,29 @@ class GranSimReproductionProcess(Process):
         # bit-identical (nfkb_eff ≡ nfkb).
         "tnf_driven_nfkb": {"_type": "boolean", "_default": False},
         "tnf_nfkb_k": {"_type": "float", "_default": 3.0},   # half-saturation local TNF for TNF→NFκB (= high-TNF scale)
+        # Load-driven TNF (default OFF). In the base model every TNF producer secretes a
+        # FIXED tnf_secrete per tick regardless of how many bacteria it harbors, so a
+        # failing (high-intracellular-load) lesion does NOT inflame more than a controlled
+        # one — the load → TNF link Marino's Fig 4A/4B crossover depends on is absent. When
+        # on, an infected/activated macrophage's TNF output scales with its intracellular
+        # burden: tnf_prod *= (1 + intra/ref), ref = the model's chronic-burden scale
+        # (chronic_threshold = 10), neutral — NOT fit to a curve. A heavily-infected lesion
+        # then produces proportionally more TNF (documented: TNF output rises with bacillary
+        # load / antigen). Default False keeps prior results bit-identical.
+        "load_driven_tnf": {"_type": "boolean", "_default": False},
+        "tnf_load_ref": {"_type": "float", "_default": 10.0},   # reference intracellular load for TNF scaling (= chronic_threshold)
+        # Reversible (bidirectional) polarization (default OFF). In the base model
+        # polarization is a ONE-WAY early commitment — once M_ACTIVATED (M1) or
+        # M_ALTERNATIVE (M2), a macrophage never switches — so a lesion that commits M2
+        # early is locked low-R_GP even if its signaling later turns pro-inflammatory. When
+        # on, an already-polarized macrophage re-evaluates the SAME local m1/m2 drives each
+        # tick and can flip (M2→M1 when the pro-inflammatory drive dominates, M1→M2 when the
+        # anti-inflammatory drive does) at plasticity rate repol_prob — the documented
+        # macrophage plasticity. This lets a disseminating lesion whose effective NF-κB rises
+        # (via load-driven TNF → TNF→NF-κB) repolarize M2→M1 and recover a high R_GP. Default
+        # False keeps prior results bit-identical (no extra RNG draws, naive cells only).
+        "reversible_polarization": {"_type": "boolean", "_default": False},
+        "repol_prob": {"_type": "float", "_default": 0.25},   # per-tick repolarization rate (same scale as activate_prob)
     }
 
     def __init__(self, config=None, core=None):
@@ -359,6 +382,8 @@ class GranSimReproductionProcess(Process):
         il10_on = bool(c["il10_feedback"])
         if il10_on:
             self._il10 = self._diffuse(self._il10, c["diffusion"], c["degrade"])
+        reversible_on = bool(c["reversible_polarization"])
+        load_driven_tnf_on = bool(c["load_driven_tnf"])
         caseation_on = bool(c["caseation"])
         if caseation_on:
             # accrue immunopathology damage where local TNF is excessive, then caseate
@@ -496,23 +521,36 @@ class GranSimReproductionProcess(Process):
             # or Tgam produces M1 (the Marino 2015 mechanism). Local Tgam and the
             # secreted TNF field only AMPLIFY M1 once NF-κB licenses it; the regulatory
             # arm (low NF-κB + Treg) drives M2.
-            if state in (M_RESTING, M_INFECTED, M_CHRONIC):
+            naive = state in (M_RESTING, M_INFECTED, M_CHRONIC)
+            if naive or (reversible_on and state in (M_ACTIVATED, M_ALTERNATIVE)):
                 il = self._il10[r, cc] if il10_on else 0.0
                 nf = self._nfkb_eff(nfkb, r, cc)
                 m1_drive = nf * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc]) / (1.0 + c["il10_suppress"] * il)
                 m2_drive = (1.0 - nf) * (1.0 + reg[r, cc]) + c["il10_anti"] * il
                 total = m1_drive + m2_drive + 1e-9
-                p_m1 = c["activate_prob"] * m1_drive / total
-                p_m2 = c["activate_prob"] * m2_drive / total
-                u = rng.random()
-                if u < p_m1:
-                    state = M_ACTIVATED
-                elif u < p_m1 + p_m2:
-                    state = M_ALTERNATIVE
+                if naive:
+                    p_m1 = c["activate_prob"] * m1_drive / total
+                    p_m2 = c["activate_prob"] * m2_drive / total
+                    u = rng.random()
+                    if u < p_m1:
+                        state = M_ACTIVATED
+                    elif u < p_m1 + p_m2:
+                        state = M_ALTERNATIVE
+                elif state == M_ALTERNATIVE:
+                    # M2 → M1 plasticity when the pro-inflammatory drive now dominates
+                    if rng.random() < c["repol_prob"] * m1_drive / total:
+                        state = M_ACTIVATED
+                else:  # state == M_ACTIVATED
+                    # M1 → M2 plasticity when the anti-inflammatory drive now dominates
+                    if rng.random() < c["repol_prob"] * m2_drive / total:
+                        state = M_ALTERNATIVE
 
             # secretion: M1 + infected secrete TNF & chemokine; M2 secretes IL-10
             if state in (M_ACTIVATED, M_INFECTED, M_CHRONIC):
                 tnf_prod = c["tnf_secrete"]
+                if load_driven_tnf_on:
+                    # TNF output scales with the macrophage's intracellular bacterial burden
+                    tnf_prod *= (1.0 + intra / c["tnf_load_ref"])
                 if il10_on:
                     # IL-10 → STAT3 directly inhibits TNF transcription (Marino 2015)
                     tnf_prod /= (1.0 + c["il10_suppress"] * self._il10[r, cc])

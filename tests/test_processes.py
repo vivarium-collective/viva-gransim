@@ -180,6 +180,42 @@ def test_tnf_driven_nfkb_default_off_and_raises_effective_nfkb_when_on():
     assert rgp_on > rgp_off
 
 
+def test_load_driven_tnf_default_off_and_scales_with_burden():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    doc = granuloma_abm(core=core, grid_size=20, seed=3, nfkb_activation=0.5, interval=60.0)
+    assert doc["gransim"]["config"]["load_driven_tnf"] is False
+
+    def tnf_total(ldt):
+        d = granuloma_abm(core=core, grid_size=24, seed=6, nfkb_activation=0.5,
+                          carrying_capacity=220.0, interval=60.0, load_driven_tnf=ldt)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 30)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1]["tnf_total"]
+    # on: TNF output scales with intracellular bacterial burden → strictly more total TNF
+    assert tnf_total(True) > tnf_total(False)
+
+
+def test_reversible_polarization_default_off_and_recovers_m1():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    doc = granuloma_abm(core=core, grid_size=20, seed=3, nfkb_activation=0.5, interval=60.0)
+    assert doc["gransim"]["config"]["reversible_polarization"] is False
+
+    def m1_frac(rev):
+        # low baseline NF-κB commits macrophages M2; with the load→TNF→NF-κB chain on,
+        # reversible plasticity should repolarize M2→M1 and lift the M1 fraction.
+        d = granuloma_abm(core=core, grid_size=24, seed=6, nfkb_activation=0.35,
+                          carrying_capacity=220.0, interval=60.0,
+                          load_driven_tnf=True, tnf_driven_nfkb=True,
+                          reversible_polarization=rev)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 40)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1]["m1_fraction"]
+    # with plasticity on, the M2-committed low-signal lesion recovers more M1
+    assert m1_frac(True) > m1_frac(False)
+
+
 def test_fixed_count_killing_default_off_and_runs_when_on():
     core = build_core()
     from viva_gransim.composites.granuloma import granuloma_abm
