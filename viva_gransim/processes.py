@@ -483,7 +483,9 @@ class GranSimReproductionProcess(Process):
                 r_, c_ = m["r"], m["c"]
                 m1_drive = nfkb * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_])
                 m2_drive = (1.0 - nfkb) * (1.0 + reg[r_, c_])
-                rmp_vals.append(m1_drive / (m2_drive + 1e-9))
+                # bounded like Marino's normalized R_MP; the cap only bites as the
+                # anti-inflammatory drive → 0 (nfkb → 1), far above the threshold of 1.
+                rmp_vals.append(min(m1_drive / (m2_drive + 1e-9), 50.0))
         rgp = float(np.mean(rmp_vals)) if rmp_vals else 0.0
 
         # granuloma radius: max distance of infected/chronic/M1 cells from focus
