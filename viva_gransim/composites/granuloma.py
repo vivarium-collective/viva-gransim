@@ -14,6 +14,7 @@ _EMIT = {
     "granuloma_radius": "float",
     "tnf_total": "float",
     "il10_total": "float",
+    "caseous_fraction": "float",
     "m1_fraction": "float",
     "rgp": "float",
 }
@@ -22,7 +23,7 @@ _EMIT = {
 def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         init_resting, kill_prob_m1, interval, tcell_arrival_tick,
                         ext_clearance, carrying_capacity, fixed_count_killing,
-                        il10_feedback=False):
+                        il10_feedback=False, caseation=False):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -38,6 +39,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "carrying_capacity": float(carrying_capacity),
                 "fixed_count_killing": bool(fixed_count_killing),
                 "il10_feedback": bool(il10_feedback),
+                "caseation": bool(caseation),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -54,6 +56,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "granuloma_radius": ["granuloma_radius"],
                 "tnf_total": ["tnf_total"],
                 "il10_total": ["il10_total"],
+                "caseous_fraction": ["caseous_fraction"],
                 "m1_fraction": ["m1_fraction"],
                 "rgp": ["rgp"],
                 "grid": ["grid"],
@@ -104,16 +107,21 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                                          "macrophages secrete IL-10 that raises the anti-inflammatory drive and "
                                          "suppresses TNF. False = off. True couples R_GP to the local TNF/IL-10 "
                                          "balance so contained lesions resolve (Fig 4A crossover)."},
+        "caseation": {"type": "boolean", "default": False,
+                      "description": "Caseation/necrosis — the immunopathology cost of sustained inflammation "
+                                     "(GranSim; Marino 2015). Sustained high TNF + bursting turns a compartment "
+                                     "caseous (no killing → Mtb reservoir), making hyper-inflammation detrimental "
+                                     "(the over-inflammation cost behind Fig 4A's late crossover). False = off."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
                   drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
                   tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0,
-                  fixed_count_killing=False, il10_feedback=False):
+                  fixed_count_killing=False, il10_feedback=False, caseation=False):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
         interval=interval, tcell_arrival_tick=tcell_arrival_tick, ext_clearance=ext_clearance,
         carrying_capacity=carrying_capacity, fixed_count_killing=fixed_count_killing,
-        il10_feedback=il10_feedback,
+        il10_feedback=il10_feedback, caseation=caseation,
     )

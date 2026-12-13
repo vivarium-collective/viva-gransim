@@ -125,6 +125,21 @@ def test_il10_feedback_default_off_and_resolves_rgp_when_on():
     assert rgp_on < rgp_off
 
 
+def test_caseation_default_off_and_forms_necrotic_cores_when_on():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    def run(caseation):
+        d = granuloma_abm(core=core, grid_size=24, seed=2, nfkb_activation=0.7,
+                          carrying_capacity=220.0, interval=60.0, caseation=caseation)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 50)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1].get("caseous_fraction", 0.0)
+    # default off: no caseous compartments ever
+    assert run(False) == 0.0
+    # on: a hyper-inflamed (high-NF-kB) lesion forms necrotic cores
+    assert run(True) > 0.0
+
+
 def test_rgp_readout_tracks_m1_m2_bias():
     core = build_core()
     from viva_gransim.composites.granuloma import granuloma_abm

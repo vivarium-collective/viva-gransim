@@ -142,6 +142,21 @@ class GranSimReproductionProcess(Process):
         "il10_secrete": {"_type": "float", "_default": 1.0},    # IL-10 produced per M2 mac per tick (mirrors tnf_secrete)
         "il10_anti": {"_type": "float", "_default": 0.1},       # IL-10 weight in the anti-inflammatory (STAT3) drive (mirrors 0.1·TNF)
         "il10_suppress": {"_type": "float", "_default": 0.1},   # STAT3 suppression of pro-inflammatory drive + TNF secretion
+        # Caseation / necrosis — the immunopathology COST of sustained inflammation
+        # (GranSim; Segovia-Juárez 2004; Marino 2015: "excessive inflammation ... may be
+        # detrimental"). A compartment accumulates damage from (a) macrophage bursting
+        # there and (b) sustained high local TNF (the excessive-inflammation signal);
+        # once past caseation_threshold it becomes a caseous necrotic core where
+        # macrophages can no longer kill, so extracellular Mtb grows unchecked → the
+        # compartment turns into an Mtb reservoir. This makes sustained high M1/TNF
+        # DETRIMENTAL (a hyper-inflamed lesion caseates and loses containment) — the
+        # over-inflammation cost behind Marino's Fig 4A late crossover. Default OFF keeps
+        # prior results bit-identical.
+        "caseation": {"_type": "boolean", "_default": False},
+        "caseation_tnf_threshold": {"_type": "float", "_default": 3.0},  # local TNF above which damage accrues
+        "caseation_rate": {"_type": "float", "_default": 0.1},           # damage/tick per unit TNF over threshold
+        "caseation_burst_damage": {"_type": "float", "_default": 1.0},   # damage per macrophage burst
+        "caseation_threshold": {"_type": "float", "_default": 5.0},      # accumulated damage to turn caseous
     }
 
     def __init__(self, config=None, core=None):
@@ -156,6 +171,8 @@ class GranSimReproductionProcess(Process):
         self._tnf = np.zeros((n, n), dtype=float)
         self._chemokine = np.zeros((n, n), dtype=float)
         self._il10 = np.zeros((n, n), dtype=float)   # IL-10 field (Marino Fig 4B anti-inflammatory arm)
+        self._caseation = np.zeros((n, n), dtype=float)  # accumulated caseation damage per compartment
+        self._caseous = np.zeros((n, n), dtype=bool)     # caseous (necrotic) compartments — no killing
 
         self._macs: list[dict] = []   # each: {r, c, state, intra}
         self._tcells: list[dict] = []  # each: {r, c, type}
@@ -193,6 +210,7 @@ class GranSimReproductionProcess(Process):
             "granuloma_radius": "overwrite[float]",
             "tnf_total": "overwrite[float]",
             "il10_total": "overwrite[float]",
+            "caseous_fraction": "overwrite[float]",
             "m1_fraction": "overwrite[float]",
             # granuloma polarization ratio R_GP (Marino 2015): mean over polarized
             # macrophages of R_MP = pro-inflammatory drive / anti-inflammatory drive.
@@ -228,6 +246,7 @@ class GranSimReproductionProcess(Process):
                 "granuloma_radius": "max radial distance of infected/activated cells from the focus (compartments)",
                 "tnf_total": "summed TNF over the lattice (model units)",
                 "il10_total": "summed IL-10 over the lattice (model units; 0 unless il10_feedback on)",
+                "caseous_fraction": "fraction of compartments that have become caseous/necrotic (0 unless caseation on)",
                 "m1_fraction": "M1 / (M1+M2) among polarized macrophages (dimensionless)",
                 "rgp": "granuloma polarization ratio (Marino 2015): mean over polarized macrophages of "
                        "R_MP = pro-inflammatory drive / anti-inflammatory drive; >1 = M1-biased (dimensionless)",
@@ -303,6 +322,12 @@ class GranSimReproductionProcess(Process):
         il10_on = bool(c["il10_feedback"])
         if il10_on:
             self._il10 = self._diffuse(self._il10, c["diffusion"], c["degrade"])
+        caseation_on = bool(c["caseation"])
+        if caseation_on:
+            # accrue immunopathology damage where local TNF is excessive, then caseate
+            self._caseation += c["caseation_rate"] * np.clip(
+                self._tnf - c["caseation_tnf_threshold"], 0.0, None)
+            self._caseous |= self._caseation >= c["caseation_threshold"]
 
         # 2) extracellular Mtb grow, then basal clearance of free bacteria
         K = c["carrying_capacity"]
@@ -371,7 +396,8 @@ class GranSimReproductionProcess(Process):
             # extracellular growth, or no amount of M1 polarization can contain the
             # lesion. A resting phagocyte internalizes the bacteria (becomes infected);
             # an M1 phagocyte clears them to its efficient intracellular killing.
-            if state in (M_RESTING, M_ACTIVATED) and self._ext_mtb[r, cc] > 0.0:
+            if (state in (M_RESTING, M_ACTIVATED) and self._ext_mtb[r, cc] > 0.0
+                    and not (caseation_on and self._caseous[r, cc])):
                 if rng.random() < c["phagocytose_prob"]:
                     if c["fixed_count_killing"]:
                         # GranSim fixed-count: clear up to a fixed NUMBER of local
@@ -400,6 +426,8 @@ class GranSimReproductionProcess(Process):
                 elif state in (M_INFECTED, M_CHRONIC):
                     kill_p = c["kill_prob_resting"]
                 kill_p = min(1.0, kill_p + drug)
+                if caseation_on and self._caseous[r, cc]:
+                    kill_p = 0.0   # necrotic core: no intracellular killing
                 if rng.random() < kill_p:
                     if c["fixed_count_killing"]:
                         # fixed-count intracellular killing: remove up to a set NUMBER of
@@ -415,6 +443,8 @@ class GranSimReproductionProcess(Process):
             # bursting: chronic → dead, releasing Mtb to the neighborhood
             if intra >= c["burst_threshold"]:
                 dead += 1
+                if caseation_on:
+                    self._caseation[r, cc] += c["caseation_burst_damage"]  # bursts drive caseation
                 release = intra
                 self._ext_mtb[r, cc] += release * 0.5
                 for rr, ncc in self._neighbors(r, cc):
@@ -543,6 +573,7 @@ class GranSimReproductionProcess(Process):
             "granuloma_radius": float(radius),
             "tnf_total": float(self._tnf.sum()),
             "il10_total": float(self._il10.sum()),
+            "caseous_fraction": float(self._caseous.mean()),
             "m1_fraction": float(m1_frac),
             "rgp": float(rgp),
             "grid": grid.ravel().tolist(),
