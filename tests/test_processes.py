@@ -106,6 +106,25 @@ def test_carrying_capacity_default_inert_and_bounds_runaway():
     assert capped < uncapped
 
 
+def test_il10_feedback_default_off_and_resolves_rgp_when_on():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    def run(il10):
+        d = granuloma_abm(core=core, grid_size=24, seed=4, nfkb_activation=0.6,
+                          carrying_capacity=220.0, interval=60.0, il10_feedback=il10)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 40)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1]["rgp"], r[-1].get("il10_total", 0.0)
+    rgp_off, il_off = run(False)
+    rgp_on, il_on = run(True)
+    # default off: IL-10 field inert, M1-biased contained lesion stays high R_GP
+    assert il_off == 0.0
+    assert rgp_off > 1.0
+    # on: M2-secreted IL-10 accumulates and resolves the ratio downward (Marino Fig 4B)
+    assert il_on > 0.0
+    assert rgp_on < rgp_off
+
+
 def test_rgp_readout_tracks_m1_m2_bias():
     core = build_core()
     from viva_gransim.composites.granuloma import granuloma_abm

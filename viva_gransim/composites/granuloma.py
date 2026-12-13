@@ -13,6 +13,7 @@ _EMIT = {
     "tcell_count": "float",
     "granuloma_radius": "float",
     "tnf_total": "float",
+    "il10_total": "float",
     "m1_fraction": "float",
     "rgp": "float",
 }
@@ -20,7 +21,8 @@ _EMIT = {
 
 def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         init_resting, kill_prob_m1, interval, tcell_arrival_tick,
-                        ext_clearance, carrying_capacity, fixed_count_killing):
+                        ext_clearance, carrying_capacity, fixed_count_killing,
+                        il10_feedback=False):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -35,6 +37,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "ext_clearance": float(ext_clearance),
                 "carrying_capacity": float(carrying_capacity),
                 "fixed_count_killing": bool(fixed_count_killing),
+                "il10_feedback": bool(il10_feedback),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -50,6 +53,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "tcell_count": ["tcell_count"],
                 "granuloma_radius": ["granuloma_radius"],
                 "tnf_total": ["tnf_total"],
+                "il10_total": ["il10_total"],
                 "m1_fraction": ["m1_fraction"],
                 "rgp": ["rgp"],
                 "grid": ["grid"],
@@ -95,15 +99,21 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                                 "description": "GranSim fixed-count killing (Sershen 2016 Table 2: M1 kills ≤10, "
                                                "resting ≤2 bacteria/tick) instead of fractional. False = off "
                                                "(mass-action). True makes containment density-dependent on M1 count."},
+        "il10_feedback": {"type": "boolean", "default": False,
+                          "description": "IL-10/STAT3 anti-inflammatory resolution arm (Marino 2015 Fig 4B): M2 "
+                                         "macrophages secrete IL-10 that raises the anti-inflammatory drive and "
+                                         "suppresses TNF. False = off. True couples R_GP to the local TNF/IL-10 "
+                                         "balance so contained lesions resolve (Fig 4A crossover)."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
                   drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
                   tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0,
-                  fixed_count_killing=False):
+                  fixed_count_killing=False, il10_feedback=False):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
         interval=interval, tcell_arrival_tick=tcell_arrival_tick, ext_clearance=ext_clearance,
         carrying_capacity=carrying_capacity, fixed_count_killing=fixed_count_killing,
+        il10_feedback=il10_feedback,
     )

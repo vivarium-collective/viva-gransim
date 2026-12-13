@@ -127,6 +127,21 @@ class GranSimReproductionProcess(Process):
         "chemokine_secrete": {"_type": "float", "_default": 1.0},
         "diffusion": {"_type": "float", "_default": 0.15},
         "degrade": {"_type": "float", "_default": 0.05},
+        # IL-10 / STAT3 anti-inflammatory resolution arm (Marino 2015, Fig 4B; default OFF).
+        # M2 macrophages secrete IL-10, which (i) adds an independent anti-inflammatory
+        # (STAT3) term to the polarization ratio's denominator and (ii) suppresses
+        # pro-inflammatory TNF transcription (IL-10 → STAT3 ⊣ TNF, a documented negative
+        # feedback). This couples R_GP to the LOCAL TNF/IL-10 balance: a contained lesion
+        # that clears bacteria stops producing TNF while its persisting M2 macrophages
+        # accumulate IL-10 → R_GP resolves downward; a disseminating lesion sustains TNF
+        # and stays M1 → R_GP stays high. That asymmetry is the Fig 4A crossover. The
+        # weights mirror the model's existing 0.1·TNF pro-inflammatory coupling (neutral,
+        # symmetric — NOT tuned to a target curve). Default il10_feedback False keeps all
+        # prior results bit-identical (the field stays zero and nothing reads it).
+        "il10_feedback": {"_type": "boolean", "_default": False},
+        "il10_secrete": {"_type": "float", "_default": 1.0},    # IL-10 produced per M2 mac per tick (mirrors tnf_secrete)
+        "il10_anti": {"_type": "float", "_default": 0.1},       # IL-10 weight in the anti-inflammatory (STAT3) drive (mirrors 0.1·TNF)
+        "il10_suppress": {"_type": "float", "_default": 0.1},   # STAT3 suppression of pro-inflammatory drive + TNF secretion
     }
 
     def __init__(self, config=None, core=None):
@@ -140,6 +155,7 @@ class GranSimReproductionProcess(Process):
         self._ext_mtb = np.zeros((n, n), dtype=float)
         self._tnf = np.zeros((n, n), dtype=float)
         self._chemokine = np.zeros((n, n), dtype=float)
+        self._il10 = np.zeros((n, n), dtype=float)   # IL-10 field (Marino Fig 4B anti-inflammatory arm)
 
         self._macs: list[dict] = []   # each: {r, c, state, intra}
         self._tcells: list[dict] = []  # each: {r, c, type}
@@ -176,6 +192,7 @@ class GranSimReproductionProcess(Process):
             "tcell_count": "overwrite[float]",
             "granuloma_radius": "overwrite[float]",
             "tnf_total": "overwrite[float]",
+            "il10_total": "overwrite[float]",
             "m1_fraction": "overwrite[float]",
             # granuloma polarization ratio R_GP (Marino 2015): mean over polarized
             # macrophages of R_MP = pro-inflammatory drive / anti-inflammatory drive.
@@ -210,6 +227,7 @@ class GranSimReproductionProcess(Process):
                 "tcell_count": "current number of T cells",
                 "granuloma_radius": "max radial distance of infected/activated cells from the focus (compartments)",
                 "tnf_total": "summed TNF over the lattice (model units)",
+                "il10_total": "summed IL-10 over the lattice (model units; 0 unless il10_feedback on)",
                 "m1_fraction": "M1 / (M1+M2) among polarized macrophages (dimensionless)",
                 "rgp": "granuloma polarization ratio (Marino 2015): mean over polarized macrophages of "
                        "R_MP = pro-inflammatory drive / anti-inflammatory drive; >1 = M1-biased (dimensionless)",
@@ -282,6 +300,9 @@ class GranSimReproductionProcess(Process):
         # 1) molecular fields diffuse + decay
         self._tnf = self._diffuse(self._tnf, c["diffusion"], c["degrade"])
         self._chemokine = self._diffuse(self._chemokine, c["diffusion"], c["degrade"])
+        il10_on = bool(c["il10_feedback"])
+        if il10_on:
+            self._il10 = self._diffuse(self._il10, c["diffusion"], c["degrade"])
 
         # 2) extracellular Mtb grow, then basal clearance of free bacteria
         K = c["carrying_capacity"]
@@ -409,8 +430,9 @@ class GranSimReproductionProcess(Process):
             # secreted TNF field only AMPLIFY M1 once NF-κB licenses it; the regulatory
             # arm (low NF-κB + Treg) drives M2.
             if state in (M_RESTING, M_INFECTED, M_CHRONIC):
-                m1_drive = nfkb * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc])
-                m2_drive = (1.0 - nfkb) * (1.0 + reg[r, cc])
+                il = self._il10[r, cc] if il10_on else 0.0
+                m1_drive = nfkb * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc]) / (1.0 + c["il10_suppress"] * il)
+                m2_drive = (1.0 - nfkb) * (1.0 + reg[r, cc]) + c["il10_anti"] * il
                 total = m1_drive + m2_drive + 1e-9
                 p_m1 = c["activate_prob"] * m1_drive / total
                 p_m2 = c["activate_prob"] * m2_drive / total
@@ -420,13 +442,19 @@ class GranSimReproductionProcess(Process):
                 elif u < p_m1 + p_m2:
                     state = M_ALTERNATIVE
 
-            # secretion: M1 + infected secrete TNF & chemokine
+            # secretion: M1 + infected secrete TNF & chemokine; M2 secretes IL-10
             if state in (M_ACTIVATED, M_INFECTED, M_CHRONIC):
-                self._tnf[r, cc] += c["tnf_secrete"]
+                tnf_prod = c["tnf_secrete"]
+                if il10_on:
+                    # IL-10 → STAT3 directly inhibits TNF transcription (Marino 2015)
+                    tnf_prod /= (1.0 + c["il10_suppress"] * self._il10[r, cc])
+                self._tnf[r, cc] += tnf_prod
                 self._chemokine[r, cc] += c["chemokine_secrete"]
             elif state == M_ALTERNATIVE:
                 # M2 dampens: mild local decay of pro-inflammatory TNF
                 self._tnf[r, cc] *= 0.9
+                if il10_on:
+                    self._il10[r, cc] += c["il10_secrete"]   # M2 → IL-10 anti-inflammatory arm
 
             new_macs.append({"r": r, "c": cc, "state": state, "intra": intra})
 
@@ -471,6 +499,7 @@ class GranSimReproductionProcess(Process):
         #   R_MP = nfkb·(1 + pro_local + 0.1·TNF_local) / ((1-nfkb)·(1 + reg_local)).
         # Pure measurement of existing state — adds no mechanism.
         nfkb = getattr(self, "_last_nfkb", self.config["nfkb_bias_default"])
+        il10_on = bool(self.config["il10_feedback"])
         pro = np.zeros((n, n)); reg = np.zeros((n, n))
         for t in self._tcells:
             if t["type"] == T_PRO:
@@ -481,8 +510,11 @@ class GranSimReproductionProcess(Process):
         for m in self._macs:
             if m["state"] in (M_ACTIVATED, M_ALTERNATIVE):
                 r_, c_ = m["r"], m["c"]
-                m1_drive = nfkb * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_])
-                m2_drive = (1.0 - nfkb) * (1.0 + reg[r_, c_])
+                il = self._il10[r_, c_] if il10_on else 0.0
+                # same drives the model polarizes on — including the IL-10/STAT3 arm
+                # when il10_feedback is on, so R_GP tracks the local TNF/IL-10 balance.
+                m1_drive = nfkb * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_]) / (1.0 + self.config["il10_suppress"] * il)
+                m2_drive = (1.0 - nfkb) * (1.0 + reg[r_, c_]) + self.config["il10_anti"] * il
                 # bounded like Marino's normalized R_MP; the cap only bites as the
                 # anti-inflammatory drive → 0 (nfkb → 1), far above the threshold of 1.
                 rmp_vals.append(min(m1_drive / (m2_drive + 1e-9), 50.0))
@@ -510,6 +542,7 @@ class GranSimReproductionProcess(Process):
             "tcell_count": float(len(self._tcells)),
             "granuloma_radius": float(radius),
             "tnf_total": float(self._tnf.sum()),
+            "il10_total": float(self._il10.sum()),
             "m1_fraction": float(m1_frac),
             "rgp": float(rgp),
             "grid": grid.ravel().tolist(),
