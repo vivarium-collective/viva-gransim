@@ -177,6 +177,9 @@ class GranSimReproductionProcess(Process):
             "granuloma_radius": "overwrite[float]",
             "tnf_total": "overwrite[float]",
             "m1_fraction": "overwrite[float]",
+            # granuloma polarization ratio R_GP (Marino 2015): mean over polarized
+            # macrophages of R_MP = pro-inflammatory drive / anti-inflammatory drive.
+            "rgp": "overwrite[float]",
             # flattened N*N occupancy code map for spatial visualization
             "grid": "overwrite[list[float]]",
         }
@@ -208,6 +211,8 @@ class GranSimReproductionProcess(Process):
                 "granuloma_radius": "max radial distance of infected/activated cells from the focus (compartments)",
                 "tnf_total": "summed TNF over the lattice (model units)",
                 "m1_fraction": "M1 / (M1+M2) among polarized macrophages (dimensionless)",
+                "rgp": "granuloma polarization ratio (Marino 2015): mean over polarized macrophages of "
+                       "R_MP = pro-inflammatory drive / anti-inflammatory drive; >1 = M1-biased (dimensionless)",
                 "grid": "flattened grid_size*grid_size occupancy-code field for visualization",
             },
         }
@@ -261,6 +266,7 @@ class GranSimReproductionProcess(Process):
         nfkb = min(max(nfkb, 0.0), 1.0)
         oxy = min(max(oxy, 0.0), 1.0)
 
+        self._last_nfkb = nfkb
         n_steps = max(1, int(round(interval / c["dt_min"])))
         for _ in range(n_steps):
             self._tick += 1
@@ -457,6 +463,29 @@ class GranSimReproductionProcess(Process):
         m1, m2 = counts["M1"], counts["M2"]
         m1_frac = m1 / (m1 + m2) if (m1 + m2) > 0 else 0.0
 
+        # granuloma polarization ratio R_GP (Marino 2015): the mean over POLARIZED
+        # macrophages (M1 + M2, excluding unpolarized M0/resting/infected) of the
+        # per-cell macrophage polarization ratio R_MP. Our faithful analog of Marino's
+        # R_MP = (STAT1_R + NFκB_R)/(2·STAT3_R) is the ratio of the same pro- and
+        # anti-inflammatory drives this model already uses to decide polarization:
+        #   R_MP = nfkb·(1 + pro_local + 0.1·TNF_local) / ((1-nfkb)·(1 + reg_local)).
+        # Pure measurement of existing state — adds no mechanism.
+        nfkb = getattr(self, "_last_nfkb", self.config["nfkb_bias_default"])
+        pro = np.zeros((n, n)); reg = np.zeros((n, n))
+        for t in self._tcells:
+            if t["type"] == T_PRO:
+                pro[t["r"], t["c"]] += 1.0
+            else:
+                reg[t["r"], t["c"]] += 1.0
+        rmp_vals = []
+        for m in self._macs:
+            if m["state"] in (M_ACTIVATED, M_ALTERNATIVE):
+                r_, c_ = m["r"], m["c"]
+                m1_drive = nfkb * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_])
+                m2_drive = (1.0 - nfkb) * (1.0 + reg[r_, c_])
+                rmp_vals.append(m1_drive / (m2_drive + 1e-9))
+        rgp = float(np.mean(rmp_vals)) if rmp_vals else 0.0
+
         # granuloma radius: max distance of infected/chronic/M1 cells from focus
         cr, cc0 = self._center
         radius = 0.0
@@ -480,5 +509,6 @@ class GranSimReproductionProcess(Process):
             "granuloma_radius": float(radius),
             "tnf_total": float(self._tnf.sum()),
             "m1_fraction": float(m1_frac),
+            "rgp": float(rgp),
             "grid": grid.ravel().tolist(),
         }

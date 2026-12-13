@@ -14,6 +14,7 @@ _EMIT = {
     "granuloma_radius": "float",
     "tnf_total": "float",
     "m1_fraction": "float",
+    "rgp": "float",
 }
 
 
@@ -50,6 +51,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "granuloma_radius": ["granuloma_radius"],
                 "tnf_total": ["tnf_total"],
                 "m1_fraction": ["m1_fraction"],
+                "rgp": ["rgp"],
                 "grid": ["grid"],
             },
         },

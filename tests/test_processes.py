@@ -106,6 +106,22 @@ def test_carrying_capacity_default_inert_and_bounds_runaway():
     assert capped < uncapped
 
 
+def test_rgp_readout_tracks_m1_m2_bias():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    def final_rgp(nfkb):
+        d = granuloma_abm(core=core, grid_size=24, seed=4, nfkb_activation=nfkb,
+                          carrying_capacity=220.0, interval=60.0)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 40)
+        r = gather_emitter_results(sim)[("emitter",)]
+        series = [x["rgp"] for x in r if "rgp" in x]
+        assert series, "rgp must be emitted"
+        return series[-1]
+    # Marino R_GP threshold of 1: M1-biased signal -> R_GP > 1, M2-biased -> R_GP < 1
+    assert final_rgp(0.9) > 1.0
+    assert final_rgp(0.2) < 1.0
+
+
 def test_fixed_count_killing_default_off_and_runs_when_on():
     core = build_core()
     from viva_gransim.composites.granuloma import granuloma_abm
