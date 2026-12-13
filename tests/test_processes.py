@@ -216,6 +216,31 @@ def test_reversible_polarization_default_off_and_recovers_m1():
     assert m1_frac(True) > m1_frac(False)
 
 
+def test_continuous_polarization_default_off_and_engages_and_preserves_signal_coupling():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    doc = granuloma_abm(core=core, grid_size=20, seed=3, nfkb_activation=0.5, interval=60.0)
+    assert doc["gransim"]["config"]["continuous_polarization"] is False
+
+    def final(nfkb, cont):
+        d = granuloma_abm(core=core, grid_size=24, seed=4, nfkb_activation=nfkb,
+                          carrying_capacity=220.0, interval=60.0,
+                          il10_feedback=True, caseation=True, load_driven_tnf=True,
+                          continuous_polarization=cont)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 50)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1]["bacterial_load"], r[-1]["rgp"]
+
+    # the continuous state changes the R_GP trajectory versus the discrete gate-and-flip
+    load_off, rgp_off = final(0.6, False)
+    load_on, rgp_on = final(0.6, True)
+    assert rgp_on != rgp_off                       # mechanism engages (different R_GP)
+    # signal -> outcome coupling is preserved: a high-signal lesion contains far better than a low one
+    load_hi, _ = final(0.8, True)
+    load_lo, _ = final(0.3, True)
+    assert load_hi < load_lo
+
+
 def test_fixed_count_killing_default_off_and_runs_when_on():
     core = build_core()
     from viva_gransim.composites.granuloma import granuloma_abm

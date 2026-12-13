@@ -197,6 +197,35 @@ class GranSimReproductionProcess(Process):
         # False keeps prior results bit-identical (no extra RNG draws, naive cells only).
         "reversible_polarization": {"_type": "boolean", "_default": False},
         "repol_prob": {"_type": "float", "_default": 0.25},   # per-tick repolarization rate (same scale as activate_prob)
+        # Continuous, history-dependent polarization with stimulus-withdrawal resolution
+        # (default OFF). This is the model-class step the four-study R_GP arc localized as the
+        # real requirement for Marino's Fig 4A crossover: the discrete gate-and-flip (even made
+        # reversible) cannot move the two outcome classes in opposite directions at once, because
+        # a binary M1/M2 label has no memory and cannot resolve smoothly. When on, each macrophage
+        # carries a CONTINUOUS polarization state p (its R_MP) that relaxes each tick toward a
+        # stimulus-gated target — a reduced analog of Marino's ODE macrophage whose STAT1/NF-κB/
+        # STAT3 state evolves with signaling history:
+        #   r_drive  = m1_drive / m2_drive                 (same drives the model already uses)
+        #   antigen  = local extracellular Mtb + the cell's intracellular load
+        #   s        = antigen / (antigen + polar_stim_k)   (antigen stimulus the cell faces, 0..1)
+        #   r_target = 1 + (r_drive - 1)·s                 (polarization is maintained only while
+        #                                                   antigen is present; returns toward rest
+        #                                                   = 1 when the bacterial stimulus clears —
+        #                                                   documented resolution of inflammation.
+        #                                                   The stimulus is ANTIGEN, not TNF, since
+        #                                                   M1 cells self-sustain TNF and a TNF gate
+        #                                                   would never resolve.)
+        #   p       += (r_target - p)·polar_relax          (history-dependent relaxation; memory)
+        # The discrete M1/M2 label is then thresholded from p (≥1 → M1, <1 → M2) and R_GP is the
+        # mean of p over polarized macrophages. This supersedes the stochastic gate-and-flip and
+        # reversible_polarization (continuous is inherently reversible). Parameters are neutral
+        # (polar_stim_k = a one-infected-macrophage antigen scale; polar_relax ≈ a few-tick memory)
+        # — NOT fit to the crossover. Default False keeps prior results bit-identical (no continuous
+        # state, no change to the stochastic polarization or its RNG draws).
+        "continuous_polarization": {"_type": "boolean", "_default": False},
+        "polar_relax": {"_type": "float", "_default": 0.3},     # per-tick relaxation rate toward the target (memory ~1/relax ticks)
+        "polar_stim_k": {"_type": "float", "_default": 5.0},    # antigen (bacterial-load) half-saturation of the stimulus gate (= init_intra_mtb)
+        "polar_rest_band": {"_type": "float", "_default": 0.1}, # |R_MP-1| within this band = unpolarized/resting (excluded from R_GP)
     }
 
     def __init__(self, config=None, core=None):
@@ -383,6 +412,7 @@ class GranSimReproductionProcess(Process):
         if il10_on:
             self._il10 = self._diffuse(self._il10, c["diffusion"], c["degrade"])
         reversible_on = bool(c["reversible_polarization"])
+        continuous_on = bool(c["continuous_polarization"])
         load_driven_tnf_on = bool(c["load_driven_tnf"])
         caseation_on = bool(c["caseation"])
         if caseation_on:
@@ -521,29 +551,65 @@ class GranSimReproductionProcess(Process):
             # or Tgam produces M1 (the Marino 2015 mechanism). Local Tgam and the
             # secreted TNF field only AMPLIFY M1 once NF-κB licenses it; the regulatory
             # arm (low NF-κB + Treg) drives M2.
-            naive = state in (M_RESTING, M_INFECTED, M_CHRONIC)
-            if naive or (reversible_on and state in (M_ACTIVATED, M_ALTERNATIVE)):
+            p = m.get("p")
+            if continuous_on:
+                # continuous, history-dependent R_MP with stimulus-withdrawal resolution:
+                # a reduced analog of Marino's ODE macrophage. The polarization relaxes toward
+                # a stimulus-gated target, so a lesion that clears its bacteria (local TNF → 0)
+                # returns toward rest (R_MP = 1) while a lesion that sustains TNF stays polarized.
                 il = self._il10[r, cc] if il10_on else 0.0
                 nf = self._nfkb_eff(nfkb, r, cc)
                 m1_drive = nf * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc]) / (1.0 + c["il10_suppress"] * il)
                 m2_drive = (1.0 - nf) * (1.0 + reg[r, cc]) + c["il10_anti"] * il
-                total = m1_drive + m2_drive + 1e-9
-                if naive:
-                    p_m1 = c["activate_prob"] * m1_drive / total
-                    p_m2 = c["activate_prob"] * m2_drive / total
-                    u = rng.random()
-                    if u < p_m1:
-                        state = M_ACTIVATED
-                    elif u < p_m1 + p_m2:
-                        state = M_ALTERNATIVE
-                elif state == M_ALTERNATIVE:
-                    # M2 → M1 plasticity when the pro-inflammatory drive now dominates
-                    if rng.random() < c["repol_prob"] * m1_drive / total:
-                        state = M_ACTIVATED
-                else:  # state == M_ACTIVATED
-                    # M1 → M2 plasticity when the anti-inflammatory drive now dominates
-                    if rng.random() < c["repol_prob"] * m2_drive / total:
-                        state = M_ALTERNATIVE
+                r_drive = min(m1_drive / (m2_drive + 1e-9), 50.0)
+                # the stimulus that WITHDRAWS on clearance is the local antigen (bacterial
+                # load the macrophage sees/harbors), NOT TNF — M1 cells self-sustain TNF, so a
+                # TNF gate would never resolve. Antigen-driven polarization: a cell in a cleared
+                # compartment returns toward rest; one still facing bacteria stays polarized.
+                antigen = self._ext_mtb[r, cc] + intra
+                s = antigen / (antigen + c["polar_stim_k"] + 1e-9)
+                r_target = 1.0 + (r_drive - 1.0) * s
+                p = r_target if p is None else p + (r_target - p) * c["polar_relax"]
+                # discrete behavioural label is thresholded from the continuous state (Marino's 1),
+                # with a small rest band so macrophages that have resolved toward rest (R_MP ≈ 1,
+                # e.g. far from the lesion or in a cleared compartment) count as UNPOLARIZED and are
+                # excluded from R_GP — Marino's R_GP is the mean over polarized macrophages. A
+                # strongly M1-polarized mac activates even if it harbours bacteria (so it kills
+                # intracellularly), as an M_INFECTED mac could polarize to M_ACTIVATED in the
+                # discrete model; an infected mac that is not M1-polarized stays infected.
+                band = c["polar_rest_band"]
+                if p >= 1.0 + band:
+                    state = M_ACTIVATED
+                elif state in (M_INFECTED, M_CHRONIC):
+                    pass  # harbouring bacteria but not M1-polarized → stays infected
+                elif p <= 1.0 - band:
+                    state = M_ALTERNATIVE
+                else:
+                    state = M_RESTING  # within the rest band → unpolarized (excluded from R_GP)
+            else:
+                naive = state in (M_RESTING, M_INFECTED, M_CHRONIC)
+                if naive or (reversible_on and state in (M_ACTIVATED, M_ALTERNATIVE)):
+                    il = self._il10[r, cc] if il10_on else 0.0
+                    nf = self._nfkb_eff(nfkb, r, cc)
+                    m1_drive = nf * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc]) / (1.0 + c["il10_suppress"] * il)
+                    m2_drive = (1.0 - nf) * (1.0 + reg[r, cc]) + c["il10_anti"] * il
+                    total = m1_drive + m2_drive + 1e-9
+                    if naive:
+                        p_m1 = c["activate_prob"] * m1_drive / total
+                        p_m2 = c["activate_prob"] * m2_drive / total
+                        u = rng.random()
+                        if u < p_m1:
+                            state = M_ACTIVATED
+                        elif u < p_m1 + p_m2:
+                            state = M_ALTERNATIVE
+                    elif state == M_ALTERNATIVE:
+                        # M2 → M1 plasticity when the pro-inflammatory drive now dominates
+                        if rng.random() < c["repol_prob"] * m1_drive / total:
+                            state = M_ACTIVATED
+                    else:  # state == M_ACTIVATED
+                        # M1 → M2 plasticity when the anti-inflammatory drive now dominates
+                        if rng.random() < c["repol_prob"] * m2_drive / total:
+                            state = M_ALTERNATIVE
 
             # secretion: M1 + infected secrete TNF & chemokine; M2 secretes IL-10
             if state in (M_ACTIVATED, M_INFECTED, M_CHRONIC):
@@ -562,7 +628,7 @@ class GranSimReproductionProcess(Process):
                 if il10_on:
                     self._il10[r, cc] += c["il10_secrete"]   # M2 → IL-10 anti-inflammatory arm
 
-            new_macs.append({"r": r, "c": cc, "state": state, "intra": intra})
+            new_macs.append({"r": r, "c": cc, "state": state, "intra": intra, "p": p})
 
         self._macs = new_macs
         self._last_dead = dead
@@ -606,6 +672,7 @@ class GranSimReproductionProcess(Process):
         # Pure measurement of existing state — adds no mechanism.
         nfkb = getattr(self, "_last_nfkb", self.config["nfkb_bias_default"])
         il10_on = bool(self.config["il10_feedback"])
+        continuous_on = bool(self.config["continuous_polarization"])
         pro = np.zeros((n, n)); reg = np.zeros((n, n))
         for t in self._tcells:
             if t["type"] == T_PRO:
@@ -617,18 +684,24 @@ class GranSimReproductionProcess(Process):
         for m in self._macs:
             if m["state"] in (M_ACTIVATED, M_ALTERNATIVE):
                 r_, c_ = m["r"], m["c"]
-                il = self._il10[r_, c_] if il10_on else 0.0
-                # effective NF-κB: fixed nfkb, or TNF-raised when tnf_driven_nfkb is on,
-                # so R_GP reflects the local TNF→NF-κB feedback the model polarizes on.
-                nf = self._nfkb_eff(nfkb, r_, c_)
-                nfkb_eff_vals.append(nf)
-                # same drives the model polarizes on — including the IL-10/STAT3 arm
-                # when il10_feedback is on, so R_GP tracks the local TNF/IL-10 balance.
-                m1_drive = nf * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_]) / (1.0 + self.config["il10_suppress"] * il)
-                m2_drive = (1.0 - nf) * (1.0 + reg[r_, c_]) + self.config["il10_anti"] * il
-                # bounded like Marino's normalized R_MP; the cap only bites as the
-                # anti-inflammatory drive → 0 (nfkb → 1), far above the threshold of 1.
-                rmp_vals.append(min(m1_drive / (m2_drive + 1e-9), 50.0))
+                nfkb_eff_vals.append(self._nfkb_eff(nfkb, r_, c_))
+                if continuous_on:
+                    # R_GP is the mean of the macrophages' CONTINUOUS, history-dependent
+                    # polarization states — the faithful Marino R_GP for the continuous model.
+                    pv = m.get("p")
+                    rmp_vals.append(min(pv if pv is not None else 1.0, 50.0))
+                else:
+                    il = self._il10[r_, c_] if il10_on else 0.0
+                    # effective NF-κB: fixed nfkb, or TNF-raised when tnf_driven_nfkb is on,
+                    # so R_GP reflects the local TNF→NF-κB feedback the model polarizes on.
+                    nf = self._nfkb_eff(nfkb, r_, c_)
+                    # same drives the model polarizes on — including the IL-10/STAT3 arm
+                    # when il10_feedback is on, so R_GP tracks the local TNF/IL-10 balance.
+                    m1_drive = nf * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_]) / (1.0 + self.config["il10_suppress"] * il)
+                    m2_drive = (1.0 - nf) * (1.0 + reg[r_, c_]) + self.config["il10_anti"] * il
+                    # bounded like Marino's normalized R_MP; the cap only bites as the
+                    # anti-inflammatory drive → 0 (nfkb → 1), far above the threshold of 1.
+                    rmp_vals.append(min(m1_drive / (m2_drive + 1e-9), 50.0))
         rgp = float(np.mean(rmp_vals)) if rmp_vals else 0.0
         nfkb_eff_mean = float(np.mean(nfkb_eff_vals)) if nfkb_eff_vals else float(nfkb)
 

@@ -27,7 +27,8 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         il10_feedback=False, caseation=False,
                         tnf_driven_nfkb=False, tnf_nfkb_k=3.0,
                         load_driven_tnf=False, tnf_load_ref=10.0,
-                        reversible_polarization=False, repol_prob=0.25):
+                        reversible_polarization=False, repol_prob=0.25,
+                        continuous_polarization=False, polar_relax=0.3, polar_stim_k=5.0, polar_rest_band=0.1):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -50,6 +51,10 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "tnf_load_ref": float(tnf_load_ref),
                 "reversible_polarization": bool(reversible_polarization),
                 "repol_prob": float(repol_prob),
+                "continuous_polarization": bool(continuous_polarization),
+                "polar_relax": float(polar_relax),
+                "polar_stim_k": float(polar_stim_k),
+                "polar_rest_band": float(polar_rest_band),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -144,6 +149,18 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                                                    "M2->M1 and recover a high R_GP."},
         "repol_prob": {"type": "float", "default": 0.25,
                        "description": "Per-tick repolarization rate for reversible_polarization (same scale as activate_prob)."},
+        "continuous_polarization": {"type": "boolean", "default": False,
+                                    "description": "Continuous, history-dependent polarization state with stimulus-withdrawal "
+                                                   "resolution (a reduced analog of Marino's ODE macrophage), superseding the "
+                                                   "discrete gate-and-flip. Each mac's R_MP relaxes toward a TNF-gated target so a "
+                                                   "cleared lesion resolves toward rest while a sustained-TNF lesion stays polarized. "
+                                                   "False = off (discrete). The model-class step for the Fig 4A crossover."},
+        "polar_relax": {"type": "float", "default": 0.3,
+                        "description": "Per-tick relaxation rate of the continuous polarization toward its target (memory ~1/relax ticks)."},
+        "polar_stim_k": {"type": "float", "default": 5.0,
+                         "description": "Antigen (bacterial-load) half-saturation of the continuous-polarization stimulus gate (= init_intra_mtb; neutral)."},
+        "polar_rest_band": {"type": "float", "default": 0.1,
+                            "description": "|R_MP-1| within this band counts as unpolarized/resting and is excluded from R_GP (continuous mode)."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
@@ -152,7 +169,8 @@ def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxyge
                   fixed_count_killing=False, il10_feedback=False, caseation=False,
                   tnf_driven_nfkb=False, tnf_nfkb_k=3.0,
                   load_driven_tnf=False, tnf_load_ref=10.0,
-                  reversible_polarization=False, repol_prob=0.25):
+                  reversible_polarization=False, repol_prob=0.25,
+                  continuous_polarization=False, polar_relax=0.3, polar_stim_k=5.0, polar_rest_band=0.1):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
@@ -162,4 +180,6 @@ def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxyge
         tnf_driven_nfkb=tnf_driven_nfkb, tnf_nfkb_k=tnf_nfkb_k,
         load_driven_tnf=load_driven_tnf, tnf_load_ref=tnf_load_ref,
         reversible_polarization=reversible_polarization, repol_prob=repol_prob,
+        continuous_polarization=continuous_polarization, polar_relax=polar_relax, polar_stim_k=polar_stim_k,
+        polar_rest_band=polar_rest_band,
     )
