@@ -86,6 +86,26 @@ def test_ext_clearance_default_is_inert_and_positive_reduces_load():
     assert peak(0.1, seed=5) < peak(0.0, seed=5)
 
 
+def test_carrying_capacity_default_inert_and_bounds_runaway():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    # default (0.0) is inert — composite forwards 0.0 (unbounded growth preserved)
+    doc = granuloma_abm(core=core, grid_size=24, seed=5, nfkb_activation=0.3, interval=60.0)
+    assert doc["gransim"]["config"]["carrying_capacity"] == 0.0
+
+    def max_ext(K):
+        # drive an M2-skewed (nfkb=0.1) lesion that escapes when uncapped
+        p = GranSimReproductionProcess({"grid_size": 24, "seed": 7, "carrying_capacity": K}, core=core)
+        p.update({"nfkb_activation": 0.1, "oxygen": 1.0, "drug_kill": 0.0}, 10.0 * 500)
+        return float(p._ext_mtb.max())
+
+    capped, uncapped = max_ext(220.0), max_ext(0.0)
+    # with the cap, no compartment exceeds the logistic ceiling (+ end-of-tick burst slack)
+    assert capped <= 1.1 * 220.0 + 300.0
+    # and the cap genuinely bounds a runaway the uncapped model blows past
+    assert capped < uncapped
+
+
 def test_tcell_arrival_tick_is_plumbed_through_composite():
     # Plumbing only: the composite must forward tcell_arrival_tick into the
     # process config, and the run must complete. Whether early vs depleted CD4

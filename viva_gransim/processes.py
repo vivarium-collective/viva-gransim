@@ -91,6 +91,13 @@ class GranSimReproductionProcess(Process):
         # Default 0.0 preserves the original dynamics exactly; a positive value
         # dampens the heavy stochastic-escape tail that free Mtb growth produces.
         "ext_clearance": {"_type": "float", "_default": 0.0},
+        # per-microcompartment carrying capacity for extracellular Mtb (GranSim:
+        # Segovia-Juárez 2004; Sershen 2016 Table 2 K≈220, Eq 5). Default 0.0 = OFF
+        # (unbounded exponential growth, the original behavior). When > 0, free Mtb
+        # grows LOGISTICALLY toward K per compartment and any excess above K disperses
+        # to the 8-neighborhood — bounding the stochastic-escape tail without removing
+        # bacteria globally, so M1 killing still decides containment.
+        "carrying_capacity": {"_type": "float", "_default": 0.0},
         "burst_threshold": {"_type": "float", "_default": 20.0},
         "chronic_threshold": {"_type": "float", "_default": 10.0},
         # macrophage actions (per-encounter probabilities)
@@ -261,7 +268,28 @@ class GranSimReproductionProcess(Process):
         self._chemokine = self._diffuse(self._chemokine, c["diffusion"], c["degrade"])
 
         # 2) extracellular Mtb grow, then basal clearance of free bacteria
-        self._ext_mtb *= (1.0 + c["mtb_growth_ext"])
+        K = c["carrying_capacity"]
+        if K > 0.0:
+            # Logistic (density-dependent) growth toward the per-compartment carrying
+            # capacity K (GranSim; Sershen 2016 Eq 5): growth brakes to zero as the
+            # local pool approaches K. Then disperse any excess above K to neighbors,
+            # conserving mass ("when a grid cell reaches capacity, the excess bacteria
+            # are distributed to neighboring cells", Sershen 2016 p.10).
+            ge = c["mtb_growth_ext"]
+            self._ext_mtb = self._ext_mtb + ge * self._ext_mtb * (1.0 - self._ext_mtb / (1.1 * K))
+            self._ext_mtb = np.clip(self._ext_mtb, 0.0, None)
+            excess = np.clip(self._ext_mtb - K, 0.0, None)
+            if excess.any():
+                self._ext_mtb -= excess
+                spread = (
+                    np.roll(excess, 1, 0) + np.roll(excess, -1, 0)
+                    + np.roll(excess, 1, 1) + np.roll(excess, -1, 1)
+                    + np.roll(np.roll(excess, 1, 0), 1, 1) + np.roll(np.roll(excess, 1, 0), -1, 1)
+                    + np.roll(np.roll(excess, -1, 0), 1, 1) + np.roll(np.roll(excess, -1, 0), -1, 1)
+                ) / 8.0
+                self._ext_mtb += spread
+        else:
+            self._ext_mtb *= (1.0 + c["mtb_growth_ext"])
         if c["ext_clearance"] > 0.0:
             self._ext_mtb *= (1.0 - min(1.0, c["ext_clearance"]))
 

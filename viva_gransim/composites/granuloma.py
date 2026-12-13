@@ -19,7 +19,7 @@ _EMIT = {
 
 def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         init_resting, kill_prob_m1, interval, tcell_arrival_tick,
-                        ext_clearance):
+                        ext_clearance, carrying_capacity):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -32,6 +32,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "kill_prob_m1": float(kill_prob_m1),
                 "tcell_arrival_tick": int(tcell_arrival_tick),
                 "ext_clearance": float(ext_clearance),
+                "carrying_capacity": float(carrying_capacity),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -83,13 +84,18 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                                               "set beyond the run to model CD4 depletion"},
         "ext_clearance": {"type": "float", "default": 0.0,
                           "description": "Basal per-tick clearance of free extracellular Mtb (0 = off)"},
+        "carrying_capacity": {"type": "float", "default": 0.0,
+                              "description": "Per-compartment extracellular-Mtb carrying capacity (GranSim; "
+                                             "Sershen 2016 K≈220). 0 = off (unbounded growth); >0 = logistic "
+                                             "growth + excess dispersal, bounding the stochastic-escape tail."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
                   drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
-                  tcell_arrival_tick=30, ext_clearance=0.0):
+                  tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
         interval=interval, tcell_arrival_tick=tcell_arrival_tick, ext_clearance=ext_clearance,
+        carrying_capacity=carrying_capacity,
     )
