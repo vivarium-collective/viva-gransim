@@ -1,0 +1,70 @@
+"""Unit tests for GranSimReproductionProcess."""
+
+import numpy as np
+import pytest
+
+from process_bigraph import Composite, gather_emitter_results
+from viva_gransim import build_core, GranSimReproductionProcess
+
+
+def _run(core, nfkb, *, seed=1, grid=24, hours=50):
+    from viva_gransim.composites.granuloma import granuloma_abm
+    doc = granuloma_abm(core=core, grid_size=grid, seed=seed,
+                        nfkb_activation=nfkb, interval=60.0)
+    sim = Composite({"state": doc}, core=core)
+    sim.run(60.0 * hours)
+    return gather_emitter_results(sim)[("emitter",)]
+
+
+def test_instantiation_and_ports():
+    proc = GranSimReproductionProcess({"grid_size": 10, "seed": 0}, core=build_core())
+    assert set(proc.inputs()) == {"nfkb_activation", "drug_kill", "oxygen"}
+    outs = proc.outputs()
+    for p in ("bacterial_load", "macrophage_counts", "granuloma_radius",
+              "tnf_total", "m1_fraction", "grid"):
+        assert p in outs
+    d = proc.describe()
+    assert d["summary"] and d["description"]
+    assert set(d["ports"]) >= set(proc.inputs()) | set(proc.outputs())
+
+
+def test_update_returns_wellformed_readout():
+    proc = GranSimReproductionProcess({"grid_size": 12, "seed": 2}, core=build_core())
+    out = proc.update({"nfkb_activation": 0.5, "oxygen": 1.0, "drug_kill": 0.0}, 60.0)
+    assert out["bacterial_load"] >= 0.0
+    assert set(out["macrophage_counts"]) >= {"M0", "M1", "M2", "infected"}
+    assert len(out["grid"]) == 12 * 12
+    assert 0.0 <= out["m1_fraction"] <= 1.0
+
+
+def test_determinism_same_seed():
+    core = build_core()
+    a = _run(core, 0.5, seed=7, hours=30)
+    b = _run(core, 0.5, seed=7, hours=30)
+    assert [x["bacterial_load"] for x in a] == [x["bacterial_load"] for x in b]
+
+
+def test_nfkb_tips_polarization_and_outcome():
+    """Marino Fig 7 mechanism: high NF-κB → M1-dominant → containment;
+    low NF-κB → M2-skewed → dissemination."""
+    core = build_core()
+    hi = _run(core, 0.9, seed=1, hours=60)
+    lo = _run(core, 0.1, seed=1, hours=60)
+    hi_peak = max(x["bacterial_load"] for x in hi)
+    lo_peak = max(x["bacterial_load"] for x in lo)
+    # high NF-κB is more M1-polarized than low
+    assert hi[-1]["m1_fraction"] > lo[-1]["m1_fraction"]
+    # and contains the infection far better (orders of magnitude lower load)
+    assert lo_peak > 10 * hi_peak
+
+
+def test_drug_kill_reduces_load():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    def peak(drug):
+        doc = granuloma_abm(core=core, grid_size=24, seed=3,
+                            nfkb_activation=0.3, drug_kill=drug, interval=60.0)
+        sim = Composite({"state": doc}, core=core); sim.run(60.0 * 50)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return max(x["bacterial_load"] for x in r)
+    assert peak(0.8) < peak(0.0)

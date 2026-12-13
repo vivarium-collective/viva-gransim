@@ -1,0 +1,410 @@
+"""GranSim reproduction — a clean-room re-implementation of the Kirschner-lab
+GranSim microcompartment lattice agent-based model of the tuberculosis granuloma.
+
+This is **NOT** the upstream GranSim binary. The real GranSim C++ engine
+(Kirschner lab, University of Michigan; http://malthus.micro.med.umich.edu/GranSim/)
+is not distributed as buildable open source — only a partial PK/PD code-files
+zip and a precompiled GranSim-CBM binary for Ubuntu 10.04/12.04 are published —
+so it cannot be installed or run on a modern (Apple-Silicon macOS / current
+Linux) host. This module re-implements GranSim's *published design* in portable
+Python/NumPy, honestly labeled as a reproduction.
+
+Reproduced from the published GranSim model family:
+  - Segovia-Juárez, Ganguli & Kirschner (2004) J. Theor. Biol. 231:357 — the
+    original microcompartment lattice ABM (grid of 20 µm compartments,
+    resting/infected/chronically-infected/activated macrophages, T cells,
+    intra-/extra-cellular Mtb, chemokine-driven recruitment and chemotaxis,
+    bursting at an intracellular Mtb threshold).
+  - Ray, Flynn & Kirschner (2009) J. Immunol. 182:3706 — TNF/receptor dynamics.
+  - Marino et al. (2015) Infect. Immun. 83:324 — macrophage polarization
+    (M1 classically-activated vs M2 alternatively-activated) driving granuloma
+    outcome; the signal-activation interval of NF-κB tipping the M1/M2 balance.
+
+Known divergences from upstream (see README "Reproduction notes"):
+  - Reduced molecular field set: a single pro-inflammatory chemokine and TNF,
+    explicit; the full GranSim tracks several chemokines (CCL2/CCL5/CXCL9…),
+    IFN-γ and IL-10 separately.
+  - Simplified explicit diffusion (5-point stencil) rather than GranSim's
+    ADI/multigrid diffusion solver; one diffusion sub-step per ABM tick.
+  - Reduced T-cell repertoire (pro-inflammatory Tgam + regulatory Treg);
+    GranSim additionally resolves cytotoxic T cells.
+  - No PK/PD antibiotic module (a single lumped ``drug_kill`` input port stands
+    in for the GranSim-CBM / GranSim-PKPD antibiotic effect).
+  - Dimensionless/model-unit molecular concentrations; not calibrated to the
+    molecule-per-compartment counts of the upstream parameterization.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from process_bigraph import Process
+
+
+# ── Macrophage states (also used as grid occupancy codes for the viz field) ──
+M_RESTING = 1      # M0, resting / naive
+M_INFECTED = 2     # has internalized Mtb, below the bursting threshold
+M_CHRONIC = 3      # chronically infected (high intracellular load, not yet burst)
+M_ACTIVATED = 4    # M1, classically activated — high Mtb killing, secretes TNF
+M_ALTERNATIVE = 5  # M2, alternatively activated — anti-inflammatory, low killing
+T_PRO = 6          # Tgam — pro-inflammatory T cell (licenses M1 activation)
+T_REG = 7          # Treg — regulatory T cell (biases toward M2 / dampens killing)
+
+
+class GranSimReproductionProcess(Process):
+    """Reproduction of the GranSim TB-granuloma microcompartment lattice ABM.
+
+    A square lattice of ~20 µm microcompartments. Macrophages phagocytose
+    extracellular *Mycobacterium tuberculosis* (Mtb), which then replicate
+    intracellularly; a macrophage whose intracellular load crosses a bursting
+    threshold dies and releases bacteria locally. Pro-inflammatory signals
+    (a diffusing chemokine + TNF, licensed by Tgam cells and biased by the
+    ``nfkb_activation`` input) polarize macrophages to the M1 state, which
+    kills Mtb efficiently; a regulatory bias polarizes them to M2. The balance
+    of M1 vs M2 activation determines whether the lesion contains, clears, or
+    disseminates the infection — the granuloma outcome of Marino et al. (2015).
+
+    The ``nfkb_activation`` input port is the multiscale coupling seam: a
+    signaling-scale model (e.g. the Lipniacki NF-κB composite) can drive the
+    duration/level of NF-κB activation, which here tips the M1/M2 polarization
+    probability — reproducing Marino Fig 7's signal-activation-interval→outcome
+    mechanism across scales.
+    """
+
+    config_schema = {
+        "grid_size": {"_type": "integer", "_default": 40},
+        "dt_min": {"_type": "float", "_default": 10.0},        # minutes per ABM tick
+        "seed": {"_type": "integer", "_default": 0},
+        # initial conditions
+        "init_infected": {"_type": "integer", "_default": 3},
+        "init_resting": {"_type": "integer", "_default": 50},
+        "init_intra_mtb": {"_type": "float", "_default": 5.0},
+        # bacterial dynamics (per-tick multiplicative growth, model units).
+        # Defaults put the system in the regime where the M1/M2 balance (set by
+        # nfkb_activation) decides containment vs dissemination — intracellular
+        # growth outpaces resting-macrophage killing, so only M1 activation contains it.
+        "mtb_growth_intra": {"_type": "float", "_default": 0.08},
+        "mtb_growth_ext": {"_type": "float", "_default": 0.02},
+        "burst_threshold": {"_type": "float", "_default": 20.0},
+        "chronic_threshold": {"_type": "float", "_default": 10.0},
+        # macrophage actions (per-encounter probabilities)
+        "phagocytose_prob": {"_type": "float", "_default": 0.5},
+        "kill_prob_m1": {"_type": "float", "_default": 0.9},
+        "kill_prob_resting": {"_type": "float", "_default": 0.05},
+        "kill_fraction": {"_type": "float", "_default": 0.5},   # fraction of intra Mtb cleared per kill
+        # polarization & recruitment
+        "nfkb_bias_default": {"_type": "float", "_default": 0.5},
+        "activate_prob": {"_type": "float", "_default": 0.25},
+        "recruit_prob": {"_type": "float", "_default": 0.25},
+        "max_macrophages": {"_type": "integer", "_default": 600},
+        "tcell_arrival_tick": {"_type": "integer", "_default": 30},  # adaptive immunity delay
+        # molecular fields
+        "tnf_secrete": {"_type": "float", "_default": 1.0},
+        "chemokine_secrete": {"_type": "float", "_default": 1.0},
+        "diffusion": {"_type": "float", "_default": 0.15},
+        "degrade": {"_type": "float", "_default": 0.05},
+    }
+
+    def __init__(self, config=None, core=None):
+        super().__init__(config=config, core=core)
+        c = self.config
+        self._n = int(c["grid_size"])
+        self._rng = np.random.default_rng(int(c["seed"]))
+        self._tick = 0
+
+        n = self._n
+        self._ext_mtb = np.zeros((n, n), dtype=float)
+        self._tnf = np.zeros((n, n), dtype=float)
+        self._chemokine = np.zeros((n, n), dtype=float)
+
+        self._macs: list[dict] = []   # each: {r, c, state, intra}
+        self._tcells: list[dict] = []  # each: {r, c, type}
+
+        mid = n // 2
+        self._center = (mid, mid)
+
+        # seed resting macrophages at random positions
+        for _ in range(int(c["init_resting"])):
+            r, cc = self._rng.integers(0, n), self._rng.integers(0, n)
+            self._macs.append({"r": int(r), "c": int(cc), "state": M_RESTING, "intra": 0.0})
+        # seed the initial infection near the center
+        for _ in range(int(c["init_infected"])):
+            self._macs.append({"r": mid, "c": mid, "state": M_INFECTED,
+                               "intra": float(c["init_intra_mtb"])})
+            self._ext_mtb[mid, mid] += float(c["init_intra_mtb"])
+
+    # ── ports ────────────────────────────────────────────────────────────────
+    def inputs(self):
+        return {
+            # multiscale seam: NF-κB activation level (0..1) biasing M1 polarization
+            "nfkb_activation": "float",
+            # lumped antibiotic effect (0..1), extra per-tick intracellular kill (PK/PD stand-in)
+            "drug_kill": "float",
+            # tissue oxygen (1 normoxic .. 0 anoxic); hypoxia blunts M1 killing
+            "oxygen": "float",
+        }
+
+    def outputs(self):
+        # current-state sensor readouts → overwrite (replace), not additive deltas
+        return {
+            "bacterial_load": "overwrite[float]",
+            "macrophage_counts": "overwrite[map[float]]",
+            "tcell_count": "overwrite[float]",
+            "granuloma_radius": "overwrite[float]",
+            "tnf_total": "overwrite[float]",
+            "m1_fraction": "overwrite[float]",
+            # flattened N*N occupancy code map for spatial visualization
+            "grid": "overwrite[list[float]]",
+        }
+
+    def describe(self):
+        return {
+            "summary": "GranSim reproduction: a microcompartment lattice ABM of the TB "
+                       "granuloma — macrophages phagocytose/kill/burst on Mtb, M1/M2 "
+                       "polarization (biased by NF-κB) drives containment vs dissemination.",
+            "description": (
+                "Clean-room reproduction of the Kirschner-lab GranSim design "
+                "(Segovia-Juárez 2004; Ray 2009; Marino 2015). A square lattice of "
+                "~20 µm compartments holds resting/infected/chronic/M1/M2 macrophages, "
+                "Tgam/Treg T cells, intra- and extra-cellular Mtb, and diffusing TNF + "
+                "chemokine fields. Each tick advances phagocytosis, intracellular Mtb "
+                "growth and macrophage bursting, chemokine-driven recruitment and "
+                "chemotaxis, TNF/chemokine reaction-diffusion, and M1/M2 polarization. "
+                "The nfkb_activation input tips the M1/M2 balance, reproducing Marino "
+                "Fig 7's signal-activation-interval→granuloma-outcome mechanism. Not the "
+                "upstream binary; see module docstring for divergences."
+            ),
+            "ports": {
+                "nfkb_activation": "signaling-scale NF-κB activation 0..1; higher → more M1 (dimensionless)",
+                "drug_kill": "lumped antibiotic intracellular kill 0..1 per tick (dimensionless)",
+                "oxygen": "tissue oxygen 1 normoxic..0 anoxic; low O2 blunts M1 killing (dimensionless)",
+                "bacterial_load": "total Mtb, intracellular + extracellular (model units)",
+                "macrophage_counts": "current counts by state {M0,M1,M2,infected,chronic,dead_this_tick}",
+                "tcell_count": "current number of T cells",
+                "granuloma_radius": "max radial distance of infected/activated cells from the focus (compartments)",
+                "tnf_total": "summed TNF over the lattice (model units)",
+                "m1_fraction": "M1 / (M1+M2) among polarized macrophages (dimensionless)",
+                "grid": "flattened grid_size*grid_size occupancy-code field for visualization",
+            },
+        }
+
+    # ── helpers ───────────────────────────────────────────────────────────────
+    def _neighbors(self, r, c):
+        n = self._n
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                rr, cc = r + dr, c + dc
+                if 0 <= rr < n and 0 <= cc < n:
+                    yield rr, cc
+
+    def _diffuse(self, field, d, deg):
+        # explicit 5-point Laplacian with zero-flux (Neumann) boundaries + decay
+        lap = (
+            -4.0 * field
+            + np.roll(field, 1, 0) + np.roll(field, -1, 0)
+            + np.roll(field, 1, 1) + np.roll(field, -1, 1)
+        )
+        # Neumann edges: cancel the wrap-around contribution
+        lap[0, :] += field[0, :] - field[-1, :]
+        lap[-1, :] += field[-1, :] - field[0, :]
+        lap[:, 0] += field[:, 0] - field[:, -1]
+        lap[:, -1] += field[:, -1] - field[:, 0]
+        out = field + d * lap
+        out *= (1.0 - deg)
+        return np.clip(out, 0.0, None)
+
+    def _gradient_step(self, r, c, field):
+        """Return a neighbor (rr,cc) biased up the field gradient, else current."""
+        best, best_v = (r, c), field[r, c]
+        for rr, cc in self._neighbors(r, c):
+            if field[rr, cc] > best_v:
+                best, best_v = (rr, cc), field[rr, cc]
+        # stochastic: 70% follow gradient, 30% random walk
+        if self._rng.random() < 0.3:
+            nbrs = list(self._neighbors(r, c))
+            return nbrs[self._rng.integers(0, len(nbrs))]
+        return best
+
+    # ── update ────────────────────────────────────────────────────────────────
+    def update(self, inputs, interval):
+        c = self.config
+        nfkb = float(inputs.get("nfkb_activation") or c["nfkb_bias_default"])
+        drug = float(inputs.get("drug_kill") or 0.0)
+        oxy = inputs.get("oxygen")
+        oxy = 1.0 if oxy is None else float(oxy)
+        nfkb = min(max(nfkb, 0.0), 1.0)
+        oxy = min(max(oxy, 0.0), 1.0)
+
+        n_steps = max(1, int(round(interval / c["dt_min"])))
+        for _ in range(n_steps):
+            self._tick += 1
+            self._step(nfkb, drug, oxy)
+
+        return self._readout()
+
+    def _step(self, nfkb, drug, oxy):
+        c = self.config
+        n = self._n
+        rng = self._rng
+
+        # 1) molecular fields diffuse + decay
+        self._tnf = self._diffuse(self._tnf, c["diffusion"], c["degrade"])
+        self._chemokine = self._diffuse(self._chemokine, c["diffusion"], c["degrade"])
+
+        # 2) extracellular Mtb grow
+        self._ext_mtb *= (1.0 + c["mtb_growth_ext"])
+
+        # 3) adaptive immunity: recruit T cells to the chemokine field after a delay
+        if self._tick >= int(c["tcell_arrival_tick"]):
+            if rng.random() < c["recruit_prob"] and self._chemokine.max() > 0.1:
+                flat = self._chemokine / (self._chemokine.sum() + 1e-9)
+                idx = rng.choice(n * n, p=flat.ravel())
+                r, cc = divmod(int(idx), n)
+                ttype = T_REG if rng.random() < 0.25 else T_PRO
+                self._tcells.append({"r": r, "c": cc, "type": ttype})
+
+        # recruit resting macrophages (monocytes) toward chemokine
+        if rng.random() < c["recruit_prob"] and len(self._macs) < int(c["max_macrophages"]):
+            if self._chemokine.max() > 0.05:
+                flat = self._chemokine / (self._chemokine.sum() + 1e-9)
+                idx = rng.choice(n * n, p=flat.ravel())
+                r, cc = divmod(int(idx), n)
+                self._macs.append({"r": r, "c": cc, "state": M_RESTING, "intra": 0.0})
+
+        # 4) local pro-/anti-inflammatory signal maps (for polarization decisions)
+        pro = np.zeros((n, n))
+        reg = np.zeros((n, n))
+        for t in self._tcells:
+            if t["type"] == T_PRO:
+                pro[t["r"], t["c"]] += 1.0
+            else:
+                reg[t["r"], t["c"]] += 1.0
+
+        dead = 0
+        new_macs = []
+        for m in self._macs:
+            r, cc, state, intra = m["r"], m["c"], m["state"], m["intra"]
+
+            # chemotaxis for resting/activated cells toward chemokine gradient
+            if state in (M_RESTING, M_ACTIVATED, M_ALTERNATIVE):
+                r, cc = self._gradient_step(r, cc, self._chemokine)
+
+            # phagocytosis of local extracellular Mtb by resting / M1 macrophages
+            if state in (M_RESTING, M_ACTIVATED) and self._ext_mtb[r, cc] > 0.0:
+                if rng.random() < c["phagocytose_prob"]:
+                    taken = min(self._ext_mtb[r, cc], 1.0)
+                    self._ext_mtb[r, cc] -= taken
+                    intra += taken
+                    if state == M_RESTING and intra > 0:
+                        state = M_INFECTED
+
+            # intracellular Mtb growth, modulated by activation + oxygen + drug
+            if intra > 0:
+                intra *= (1.0 + c["mtb_growth_intra"])
+                kill_p = 0.0
+                if state == M_ACTIVATED:
+                    kill_p = c["kill_prob_m1"] * (0.4 + 0.6 * oxy)   # hypoxia blunts M1
+                elif state in (M_INFECTED, M_CHRONIC):
+                    kill_p = c["kill_prob_resting"]
+                kill_p = min(1.0, kill_p + drug)
+                if rng.random() < kill_p:
+                    intra *= (1.0 - c["kill_fraction"])
+                    if intra < 0.5:
+                        intra = 0.0
+                        state = M_RESTING if state != M_ACTIVATED else M_ACTIVATED
+
+            # bursting: chronic → dead, releasing Mtb to the neighborhood
+            if intra >= c["burst_threshold"]:
+                dead += 1
+                release = intra
+                self._ext_mtb[r, cc] += release * 0.5
+                for rr, ncc in self._neighbors(r, cc):
+                    self._ext_mtb[rr, ncc] += release * 0.5 / 8.0
+                continue  # macrophage removed
+            elif intra >= c["chronic_threshold"] and state == M_INFECTED:
+                state = M_CHRONIC
+
+            # polarization: infected/resting macrophages polarize under local signal.
+            # NF-κB activation and local Tgam push M1; Treg pushes M2.
+            if state in (M_RESTING, M_INFECTED, M_CHRONIC):
+                pro_sig = pro[r, cc] + nfkb + self._tnf[r, cc]
+                reg_sig = reg[r, cc] + (1.0 - nfkb)
+                p_m1 = c["activate_prob"] * pro_sig / (pro_sig + reg_sig + 1e-9)
+                p_m2 = c["activate_prob"] * reg_sig / (pro_sig + reg_sig + 1e-9)
+                u = rng.random()
+                if u < p_m1:
+                    state = M_ACTIVATED
+                elif u < p_m1 + p_m2:
+                    state = M_ALTERNATIVE
+
+            # secretion: M1 + infected secrete TNF & chemokine
+            if state in (M_ACTIVATED, M_INFECTED, M_CHRONIC):
+                self._tnf[r, cc] += c["tnf_secrete"]
+                self._chemokine[r, cc] += c["chemokine_secrete"]
+            elif state == M_ALTERNATIVE:
+                # M2 dampens: mild local decay of pro-inflammatory TNF
+                self._tnf[r, cc] *= 0.9
+
+            new_macs.append({"r": r, "c": cc, "state": state, "intra": intra})
+
+        self._macs = new_macs
+        self._last_dead = dead
+
+        # T-cell chemotaxis toward chemokine
+        for t in self._tcells:
+            t["r"], t["c"] = self._gradient_step(t["r"], t["c"], self._chemokine)
+
+    # ── readout ────────────────────────────────────────────────────────────────
+    def _counts(self):
+        counts = {"M0": 0.0, "M1": 0.0, "M2": 0.0, "infected": 0.0,
+                  "chronic": 0.0, "dead_this_tick": float(getattr(self, "_last_dead", 0))}
+        for m in self._macs:
+            s = m["state"]
+            if s == M_RESTING:
+                counts["M0"] += 1
+            elif s == M_ACTIVATED:
+                counts["M1"] += 1
+            elif s == M_ALTERNATIVE:
+                counts["M2"] += 1
+            elif s == M_INFECTED:
+                counts["infected"] += 1
+            elif s == M_CHRONIC:
+                counts["chronic"] += 1
+        return counts
+
+    def _readout(self):
+        n = self._n
+        intra_total = float(sum(m["intra"] for m in self._macs))
+        ext_total = float(self._ext_mtb.sum())
+        counts = self._counts()
+        m1, m2 = counts["M1"], counts["M2"]
+        m1_frac = m1 / (m1 + m2) if (m1 + m2) > 0 else 0.0
+
+        # granuloma radius: max distance of infected/chronic/M1 cells from focus
+        cr, cc0 = self._center
+        radius = 0.0
+        for m in self._macs:
+            if m["state"] in (M_INFECTED, M_CHRONIC, M_ACTIVATED):
+                d = math.hypot(m["r"] - cr, m["c"] - cc0)
+                radius = max(radius, d)
+
+        # occupancy code field (dead/empty=0, else highest-priority agent code)
+        grid = np.zeros((n, n), dtype=float)
+        for m in self._macs:
+            grid[m["r"], m["c"]] = max(grid[m["r"], m["c"]], float(m["state"]))
+        for t in self._tcells:
+            if grid[t["r"], t["c"]] == 0:
+                grid[t["r"], t["c"]] = float(t["type"])
+
+        return {
+            "bacterial_load": intra_total + ext_total,
+            "macrophage_counts": counts,
+            "tcell_count": float(len(self._tcells)),
+            "granuloma_radius": float(radius),
+            "tnf_total": float(self._tnf.sum()),
+            "m1_fraction": float(m1_frac),
+            "grid": grid.ravel().tolist(),
+        }

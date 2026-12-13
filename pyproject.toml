@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "viva-gransim"
+version = "0.1.0"
+description = "Process-bigraph reproduction of the Kirschner-lab GranSim TB-granuloma microcompartment lattice ABM"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Vivarium Collective"}]
+keywords = ["tuberculosis", "granuloma", "agent-based-model", "GranSim", "process-bigraph", "vivarium"]
+dependencies = [
+    "process-bigraph",
+    "bigraph-schema",
+    "numpy",
+]
+
+[project.optional-dependencies]
+viz = ["plotly"]
+dev = ["pytest", "plotly", "bigraph-viz"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["viva_gransim"]
