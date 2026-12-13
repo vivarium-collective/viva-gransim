@@ -328,12 +328,17 @@ class GranSimReproductionProcess(Process):
                 state = M_CHRONIC
 
             # polarization: infected/resting macrophages polarize under local signal.
-            # NF-κB activation and local Tgam push M1; Treg pushes M2.
+            # Classical (M1) activation REQUIRES NF-κB signaling — the nfkb_activation
+            # input gates M1 multiplicatively, so absent NF-κB no amount of local TNF
+            # or Tgam produces M1 (the Marino 2015 mechanism). Local Tgam and the
+            # secreted TNF field only AMPLIFY M1 once NF-κB licenses it; the regulatory
+            # arm (low NF-κB + Treg) drives M2.
             if state in (M_RESTING, M_INFECTED, M_CHRONIC):
-                pro_sig = pro[r, cc] + nfkb + self._tnf[r, cc]
-                reg_sig = reg[r, cc] + (1.0 - nfkb)
-                p_m1 = c["activate_prob"] * pro_sig / (pro_sig + reg_sig + 1e-9)
-                p_m2 = c["activate_prob"] * reg_sig / (pro_sig + reg_sig + 1e-9)
+                m1_drive = nfkb * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc])
+                m2_drive = (1.0 - nfkb) * (1.0 + reg[r, cc])
+                total = m1_drive + m2_drive + 1e-9
+                p_m1 = c["activate_prob"] * m1_drive / total
+                p_m2 = c["activate_prob"] * m2_drive / total
                 u = rng.random()
                 if u < p_m1:
                     state = M_ACTIVATED
