@@ -156,6 +156,30 @@ def test_rgp_readout_tracks_m1_m2_bias():
     assert final_rgp(0.2) < 1.0
 
 
+def test_tnf_driven_nfkb_default_off_and_raises_effective_nfkb_when_on():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    # plumbed into the process config, default off
+    doc = granuloma_abm(core=core, grid_size=20, seed=3, nfkb_activation=0.4, interval=60.0)
+    assert doc["gransim"]["config"]["tnf_driven_nfkb"] is False
+
+    def run(tdn):
+        d = granuloma_abm(core=core, grid_size=24, seed=5, nfkb_activation=0.4,
+                          carrying_capacity=220.0, interval=60.0, tnf_driven_nfkb=tdn)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 40)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1]["nfkb_eff_mean"], r[-1]["rgp"]
+
+    eff_off, rgp_off = run(False)
+    eff_on, rgp_on = run(True)
+    # default off: effective NF-kB is exactly the fixed external magnitude (bit-identical)
+    assert eff_off == 0.4
+    # on: local TNF raises the effective NF-kB above the 0.4 baseline (TNF->TNFR1->NF-kB),
+    # which lifts the polarization ratio for the same external signal
+    assert eff_on > 0.4
+    assert rgp_on > rgp_off
+
+
 def test_fixed_count_killing_default_off_and_runs_when_on():
     core = build_core()
     from viva_gransim.composites.granuloma import granuloma_abm

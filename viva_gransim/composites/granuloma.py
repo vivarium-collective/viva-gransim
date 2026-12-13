@@ -17,13 +17,15 @@ _EMIT = {
     "caseous_fraction": "float",
     "m1_fraction": "float",
     "rgp": "float",
+    "nfkb_eff_mean": "float",
 }
 
 
 def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         init_resting, kill_prob_m1, interval, tcell_arrival_tick,
                         ext_clearance, carrying_capacity, fixed_count_killing,
-                        il10_feedback=False, caseation=False):
+                        il10_feedback=False, caseation=False,
+                        tnf_driven_nfkb=False, tnf_nfkb_k=3.0):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -40,6 +42,8 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "fixed_count_killing": bool(fixed_count_killing),
                 "il10_feedback": bool(il10_feedback),
                 "caseation": bool(caseation),
+                "tnf_driven_nfkb": bool(tnf_driven_nfkb),
+                "tnf_nfkb_k": float(tnf_nfkb_k),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -59,6 +63,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "caseous_fraction": ["caseous_fraction"],
                 "m1_fraction": ["m1_fraction"],
                 "rgp": ["rgp"],
+                "nfkb_eff_mean": ["nfkb_eff_mean"],
                 "grid": ["grid"],
             },
         },
@@ -112,16 +117,26 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                                      "(GranSim; Marino 2015). Sustained high TNF + bursting turns a compartment "
                                      "caseous (no killing → Mtb reservoir), making hyper-inflammation detrimental "
                                      "(the over-inflammation cost behind Fig 4A's late crossover). False = off."},
+        "tnf_driven_nfkb": {"type": "boolean", "default": False,
+                            "description": "TNF->TNFR1->NF-kB autocrine/paracrine drive (Marino 2015): local TNF "
+                                           "raises the effective NF-kB activation per compartment, so nfkb_activation "
+                                           "is a baseline/floor rather than a fixed magnitude. False = off. True lets a "
+                                           "sustained-TNF lesion self-sustain a high R_GP (the Fig 4A late branch)."},
+        "tnf_nfkb_k": {"type": "float", "default": 3.0,
+                       "description": "Half-saturation local TNF for the TNF->NF-kB response (reuses the model's "
+                                      "high-TNF scale = caseation_tnf_threshold; neutral, not fit to a curve)."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
                   drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
                   tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0,
-                  fixed_count_killing=False, il10_feedback=False, caseation=False):
+                  fixed_count_killing=False, il10_feedback=False, caseation=False,
+                  tnf_driven_nfkb=False, tnf_nfkb_k=3.0):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
         interval=interval, tcell_arrival_tick=tcell_arrival_tick, ext_clearance=ext_clearance,
         carrying_capacity=carrying_capacity, fixed_count_killing=fixed_count_killing,
         il10_feedback=il10_feedback, caseation=caseation,
+        tnf_driven_nfkb=tnf_driven_nfkb, tnf_nfkb_k=tnf_nfkb_k,
     )

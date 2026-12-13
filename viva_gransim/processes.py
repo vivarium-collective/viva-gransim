@@ -157,6 +157,23 @@ class GranSimReproductionProcess(Process):
         "caseation_rate": {"_type": "float", "_default": 0.1},           # damage/tick per unit TNF over threshold
         "caseation_burst_damage": {"_type": "float", "_default": 1.0},   # damage per macrophage burst
         "caseation_threshold": {"_type": "float", "_default": 5.0},      # accumulated damage to turn caseous
+        # TNF → TNFR1 → NF-κB autocrine/paracrine drive (default OFF).
+        # In the base model nfkb_activation is a FIXED external per-granuloma magnitude:
+        # it gates polarization but never responds to the lesion's own state, so a
+        # disseminating (high-bacterial-load) lesion is LOW-nfkb/LOW-R_GP purely by
+        # construction. The documented TNF→TNFR1→NF-κB feedback breaks that: locally
+        # secreted TNF raises the EFFECTIVE NF-κB activation toward 1, so the external
+        # nfkb_activation becomes a baseline/floor and local TNF modulates it per
+        # compartment. nfkb_eff = nfkb + (1-nfkb)·TNF_local/(TNF_local + k) — a bounded,
+        # monotone, saturating response that reduces to the fixed nfkb when TNF=0 (early)
+        # or k→∞. A high-load lesion that sustains TNF (and, with caseation, cannot clear
+        # it) then SUSTAINS a high R_GP late, while a contained lesion whose TNF falls
+        # resolves back toward baseline — the sign asymmetry behind Marino's Fig 4A
+        # crossover. k reuses the model's existing high-TNF scale (caseation_tnf_threshold
+        # = 3.0), neutral — NOT fit to a target curve. Default False keeps prior results
+        # bit-identical (nfkb_eff ≡ nfkb).
+        "tnf_driven_nfkb": {"_type": "boolean", "_default": False},
+        "tnf_nfkb_k": {"_type": "float", "_default": 3.0},   # half-saturation local TNF for TNF→NFκB (= high-TNF scale)
     }
 
     def __init__(self, config=None, core=None):
@@ -215,6 +232,9 @@ class GranSimReproductionProcess(Process):
             # granuloma polarization ratio R_GP (Marino 2015): mean over polarized
             # macrophages of R_MP = pro-inflammatory drive / anti-inflammatory drive.
             "rgp": "overwrite[float]",
+            # mean effective NF-κB over polarized macrophages: = nfkb_activation unless
+            # tnf_driven_nfkb is on, when local TNF raises it (TNF→TNFR1→NF-κB feedback).
+            "nfkb_eff_mean": "overwrite[float]",
             # flattened N*N occupancy code map for spatial visualization
             "grid": "overwrite[list[float]]",
         }
@@ -250,6 +270,8 @@ class GranSimReproductionProcess(Process):
                 "m1_fraction": "M1 / (M1+M2) among polarized macrophages (dimensionless)",
                 "rgp": "granuloma polarization ratio (Marino 2015): mean over polarized macrophages of "
                        "R_MP = pro-inflammatory drive / anti-inflammatory drive; >1 = M1-biased (dimensionless)",
+                "nfkb_eff_mean": "mean effective NF-κB over polarized macrophages (0..1); = nfkb_activation "
+                                 "unless tnf_driven_nfkb raises it from local TNF (dimensionless)",
                 "grid": "flattened grid_size*grid_size occupancy-code field for visualization",
             },
         }
@@ -310,6 +332,21 @@ class GranSimReproductionProcess(Process):
             self._step(nfkb, drug, oxy)
 
         return self._readout()
+
+    def _nfkb_eff(self, nfkb, r, c):
+        """Effective NF-κB activation at compartment (r, c).
+
+        With ``tnf_driven_nfkb`` off this is the fixed external ``nfkb`` unchanged
+        (so all prior results are bit-identical). With it on, local TNF raises the
+        effective activation toward 1 via the documented TNF→TNFR1→NF-κB feedback:
+        ``nfkb_eff = nfkb + (1-nfkb)·TNF_local/(TNF_local + k)`` — bounded in [nfkb, 1),
+        monotone in TNF, and = nfkb when TNF = 0.
+        """
+        if not self.config["tnf_driven_nfkb"]:
+            return nfkb
+        tnf = self._tnf[r, c]
+        k = self.config["tnf_nfkb_k"]
+        return nfkb + (1.0 - nfkb) * tnf / (tnf + k + 1e-9)
 
     def _step(self, nfkb, drug, oxy):
         c = self.config
@@ -461,8 +498,9 @@ class GranSimReproductionProcess(Process):
             # arm (low NF-κB + Treg) drives M2.
             if state in (M_RESTING, M_INFECTED, M_CHRONIC):
                 il = self._il10[r, cc] if il10_on else 0.0
-                m1_drive = nfkb * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc]) / (1.0 + c["il10_suppress"] * il)
-                m2_drive = (1.0 - nfkb) * (1.0 + reg[r, cc]) + c["il10_anti"] * il
+                nf = self._nfkb_eff(nfkb, r, cc)
+                m1_drive = nf * (1.0 + pro[r, cc] + 0.1 * self._tnf[r, cc]) / (1.0 + c["il10_suppress"] * il)
+                m2_drive = (1.0 - nf) * (1.0 + reg[r, cc]) + c["il10_anti"] * il
                 total = m1_drive + m2_drive + 1e-9
                 p_m1 = c["activate_prob"] * m1_drive / total
                 p_m2 = c["activate_prob"] * m2_drive / total
@@ -537,18 +575,24 @@ class GranSimReproductionProcess(Process):
             else:
                 reg[t["r"], t["c"]] += 1.0
         rmp_vals = []
+        nfkb_eff_vals = []
         for m in self._macs:
             if m["state"] in (M_ACTIVATED, M_ALTERNATIVE):
                 r_, c_ = m["r"], m["c"]
                 il = self._il10[r_, c_] if il10_on else 0.0
+                # effective NF-κB: fixed nfkb, or TNF-raised when tnf_driven_nfkb is on,
+                # so R_GP reflects the local TNF→NF-κB feedback the model polarizes on.
+                nf = self._nfkb_eff(nfkb, r_, c_)
+                nfkb_eff_vals.append(nf)
                 # same drives the model polarizes on — including the IL-10/STAT3 arm
                 # when il10_feedback is on, so R_GP tracks the local TNF/IL-10 balance.
-                m1_drive = nfkb * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_]) / (1.0 + self.config["il10_suppress"] * il)
-                m2_drive = (1.0 - nfkb) * (1.0 + reg[r_, c_]) + self.config["il10_anti"] * il
+                m1_drive = nf * (1.0 + pro[r_, c_] + 0.1 * self._tnf[r_, c_]) / (1.0 + self.config["il10_suppress"] * il)
+                m2_drive = (1.0 - nf) * (1.0 + reg[r_, c_]) + self.config["il10_anti"] * il
                 # bounded like Marino's normalized R_MP; the cap only bites as the
                 # anti-inflammatory drive → 0 (nfkb → 1), far above the threshold of 1.
                 rmp_vals.append(min(m1_drive / (m2_drive + 1e-9), 50.0))
         rgp = float(np.mean(rmp_vals)) if rmp_vals else 0.0
+        nfkb_eff_mean = float(np.mean(nfkb_eff_vals)) if nfkb_eff_vals else float(nfkb)
 
         # granuloma radius: max distance of infected/chronic/M1 cells from focus
         cr, cc0 = self._center
@@ -576,5 +620,6 @@ class GranSimReproductionProcess(Process):
             "caseous_fraction": float(self._caseous.mean()),
             "m1_fraction": float(m1_frac),
             "rgp": float(rgp),
+            "nfkb_eff_mean": float(nfkb_eff_mean),
             "grid": grid.ravel().tolist(),
         }
