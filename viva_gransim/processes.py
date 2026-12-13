@@ -106,6 +106,16 @@ class GranSimReproductionProcess(Process):
         "kill_prob_m1": {"_type": "float", "_default": 0.9},
         "kill_prob_resting": {"_type": "float", "_default": 0.05},
         "kill_fraction": {"_type": "float", "_default": 0.5},   # fraction of intra Mtb cleared per kill
+        # GranSim fixed-count killing (Sershen 2016 Table 2): a macrophage kills a fixed
+        # NUMBER of bacteria per tick, not a fraction of the local pool — activated (M1)
+        # ≤ kill_count_m1, resting/infected ≤ kill_count_resting. Default False preserves
+        # the original fractional (mass-action) clearance and all existing results. When
+        # True, containment becomes DENSITY-DEPENDENT on M1 count: a compartment clears only
+        # as fast as (number of local M1)×kill_count_m1, so well-polarized lesions decisively
+        # drive the bounded pool to extinction while M2-skewed ones cannot keep up.
+        "fixed_count_killing": {"_type": "boolean", "_default": False},
+        "kill_count_m1": {"_type": "float", "_default": 10.0},      # Sershen 2016 Table 2
+        "kill_count_resting": {"_type": "float", "_default": 2.0},  # Sershen 2016 Table 2
         # polarization & recruitment
         "nfkb_bias_default": {"_type": "float", "_default": 0.5},
         "activate_prob": {"_type": "float", "_default": 0.25},
@@ -336,8 +346,15 @@ class GranSimReproductionProcess(Process):
             # an M1 phagocyte clears them to its efficient intracellular killing.
             if state in (M_RESTING, M_ACTIVATED) and self._ext_mtb[r, cc] > 0.0:
                 if rng.random() < c["phagocytose_prob"]:
-                    frac = c["kill_prob_m1"] if state == M_ACTIVATED else c["phagocytose_fraction"]
-                    taken = self._ext_mtb[r, cc] * frac
+                    if c["fixed_count_killing"]:
+                        # GranSim fixed-count: clear up to a fixed NUMBER of local
+                        # extracellular bacteria (Sershen 2016 Table 2: M1 ≤10, resting ≤2),
+                        # so a compartment is cleared only as fast as its M1 density allows.
+                        cap = c["kill_count_m1"] if state == M_ACTIVATED else c["kill_count_resting"]
+                        taken = min(self._ext_mtb[r, cc], cap)
+                    else:
+                        frac = c["kill_prob_m1"] if state == M_ACTIVATED else c["phagocytose_fraction"]
+                        taken = self._ext_mtb[r, cc] * frac
                     self._ext_mtb[r, cc] -= taken
                     if state == M_ACTIVATED:
                         # activated macrophage degrades most of what it takes up
@@ -357,7 +374,13 @@ class GranSimReproductionProcess(Process):
                     kill_p = c["kill_prob_resting"]
                 kill_p = min(1.0, kill_p + drug)
                 if rng.random() < kill_p:
-                    intra *= (1.0 - c["kill_fraction"])
+                    if c["fixed_count_killing"]:
+                        # fixed-count intracellular killing: remove up to a set NUMBER of
+                        # bacteria (decisive at low load, bounded at high load)
+                        cap = c["kill_count_m1"] if state == M_ACTIVATED else c["kill_count_resting"]
+                        intra = max(0.0, intra - cap)
+                    else:
+                        intra *= (1.0 - c["kill_fraction"])
                     if intra < 0.5:
                         intra = 0.0
                         state = M_RESTING if state != M_ACTIVATED else M_ACTIVATED

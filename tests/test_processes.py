@@ -106,6 +106,28 @@ def test_carrying_capacity_default_inert_and_bounds_runaway():
     assert capped < uncapped
 
 
+def test_fixed_count_killing_default_off_and_runs_when_on():
+    core = build_core()
+    from viva_gransim.composites.granuloma import granuloma_abm
+    # default is off (mass-action clearance preserved; all existing results hold)
+    doc = granuloma_abm(core=core, grid_size=20, seed=3, nfkb_activation=0.9, interval=60.0)
+    assert doc["gransim"]["config"]["fixed_count_killing"] is False
+
+    def final_load(fck):
+        d = granuloma_abm(core=core, grid_size=20, seed=3, nfkb_activation=0.9,
+                          carrying_capacity=220.0, fixed_count_killing=fck, interval=60.0)
+        sim = Composite({"state": d}, core=core); sim.run(60.0 * 40)
+        r = gather_emitter_results(sim)[("emitter",)]
+        return r[-1]["bacterial_load"], r[-1]["m1_fraction"]
+
+    # with fixed-count killing ON, a well-polarized (M1-dominant) lesion still contains:
+    # M1 density is high so n_M1 * kill_count_m1 out-clears the bounded growth.
+    load_on, m1_on = final_load(True)
+    load_off, m1_off = final_load(False)
+    assert m1_on > 0.8 and m1_off > 0.8          # polarization unaffected by the kill mode
+    assert load_on < 220.0                        # contained (well below one compartment's K)
+
+
 def test_tcell_arrival_tick_is_plumbed_through_composite():
     # Plumbing only: the composite must forward tcell_arrival_tick into the
     # process config, and the run must complete. Whether early vs depleted CD4

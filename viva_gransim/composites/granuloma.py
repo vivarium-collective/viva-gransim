@@ -19,7 +19,7 @@ _EMIT = {
 
 def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         init_resting, kill_prob_m1, interval, tcell_arrival_tick,
-                        ext_clearance, carrying_capacity):
+                        ext_clearance, carrying_capacity, fixed_count_killing):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -33,6 +33,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "tcell_arrival_tick": int(tcell_arrival_tick),
                 "ext_clearance": float(ext_clearance),
                 "carrying_capacity": float(carrying_capacity),
+                "fixed_count_killing": bool(fixed_count_killing),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -88,14 +89,19 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                               "description": "Per-compartment extracellular-Mtb carrying capacity (GranSim; "
                                              "Sershen 2016 K≈220). 0 = off (unbounded growth); >0 = logistic "
                                              "growth + excess dispersal, bounding the stochastic-escape tail."},
+        "fixed_count_killing": {"type": "boolean", "default": False,
+                                "description": "GranSim fixed-count killing (Sershen 2016 Table 2: M1 kills ≤10, "
+                                               "resting ≤2 bacteria/tick) instead of fractional. False = off "
+                                               "(mass-action). True makes containment density-dependent on M1 count."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
                   drug_kill=0.0, init_resting=50, kill_prob_m1=0.9, interval=60.0,
-                  tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0):
+                  tcell_arrival_tick=30, ext_clearance=0.0, carrying_capacity=0.0,
+                  fixed_count_killing=False):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
         interval=interval, tcell_arrival_tick=tcell_arrival_tick, ext_clearance=ext_clearance,
-        carrying_capacity=carrying_capacity,
+        carrying_capacity=carrying_capacity, fixed_count_killing=fixed_count_killing,
     )
