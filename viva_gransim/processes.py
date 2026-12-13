@@ -226,6 +226,7 @@ class GranSimReproductionProcess(Process):
         "polar_relax": {"_type": "float", "_default": 0.3},     # per-tick relaxation rate toward the target (memory ~1/relax ticks)
         "polar_stim_k": {"_type": "float", "_default": 5.0},    # antigen (bacterial-load) half-saturation of the stimulus gate (= init_intra_mtb)
         "polar_rest_band": {"_type": "float", "_default": 0.1}, # |R_MP-1| within this band = unpolarized/resting (excluded from R_GP)
+        "polar_decay_frac": {"_type": "float", "_default": 1.0}, # hysteresis: downward (resolving) relaxation = polar_relax * this (<1 = sticky; 1 = symmetric)
     }
 
     def __init__(self, config=None, core=None):
@@ -569,7 +570,17 @@ class GranSimReproductionProcess(Process):
                 antigen = self._ext_mtb[r, cc] + intra
                 s = antigen / (antigen + c["polar_stim_k"] + 1e-9)
                 r_target = 1.0 + (r_drive - 1.0) * s
-                p = r_target if p is None else p + (r_target - p) * c["polar_relax"]
+                # asymmetric (hysteretic) relaxation: polarization rises toward the target at
+                # polar_relax but DECAYS back toward rest at polar_relax * polar_decay_frac. With
+                # polar_decay_frac < 1 the state is "sticky" — a macrophage that has committed to M1
+                # holds that commitment after its antigen clears, so a lesion keeps a high R_GP early
+                # and resolves only slowly, instead of snapping back to rest the moment antigen dips.
+                # polar_decay_frac = 1.0 is symmetric (no hysteresis, bit-identical to the un-fit model).
+                if p is None:
+                    p = r_target
+                else:
+                    rate = c["polar_relax"] if r_target >= p else c["polar_relax"] * c["polar_decay_frac"]
+                    p = p + (r_target - p) * rate
                 # discrete behavioural label is thresholded from the continuous state (Marino's 1),
                 # with a small rest band so macrophages that have resolved toward rest (R_MP ≈ 1,
                 # e.g. far from the lesion or in a cleared compartment) count as UNPOLARIZED and are

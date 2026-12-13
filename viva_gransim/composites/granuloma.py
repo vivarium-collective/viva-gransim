@@ -28,7 +28,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                         tnf_driven_nfkb=False, tnf_nfkb_k=3.0,
                         load_driven_tnf=False, tnf_load_ref=10.0,
                         reversible_polarization=False, repol_prob=0.25,
-                        continuous_polarization=False, polar_relax=0.3, polar_stim_k=5.0, polar_rest_band=0.1):
+                        continuous_polarization=False, polar_relax=0.3, polar_stim_k=5.0, polar_rest_band=0.1, polar_decay_frac=1.0):
     """Build the standalone granuloma-ABM state document."""
     return {
         "gransim": {
@@ -55,6 +55,7 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                 "polar_relax": float(polar_relax),
                 "polar_stim_k": float(polar_stim_k),
                 "polar_rest_band": float(polar_rest_band),
+                "polar_decay_frac": float(polar_decay_frac),
             },
             "interval": float(interval),
             # Constant environment inputs held in sibling stores; a multiscale
@@ -161,6 +162,8 @@ def _granuloma_document(*, grid_size, seed, nfkb_activation, oxygen, drug_kill,
                          "description": "Antigen (bacterial-load) half-saturation of the continuous-polarization stimulus gate (= init_intra_mtb; neutral)."},
         "polar_rest_band": {"type": "float", "default": 0.1,
                             "description": "|R_MP-1| within this band counts as unpolarized/resting and is excluded from R_GP (continuous mode)."},
+        "polar_decay_frac": {"type": "float", "default": 1.0,
+                             "description": "Hysteresis: downward (resolving) relaxation rate = polar_relax * this. <1 makes polarization sticky (calibration knob); 1.0 is symmetric/un-fit."},
     },
 )
 def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxygen=1.0,
@@ -170,7 +173,7 @@ def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxyge
                   tnf_driven_nfkb=False, tnf_nfkb_k=3.0,
                   load_driven_tnf=False, tnf_load_ref=10.0,
                   reversible_polarization=False, repol_prob=0.25,
-                  continuous_polarization=False, polar_relax=0.3, polar_stim_k=5.0, polar_rest_band=0.1):
+                  continuous_polarization=False, polar_relax=0.3, polar_stim_k=5.0, polar_rest_band=0.1, polar_decay_frac=1.0):
     return _granuloma_document(
         grid_size=grid_size, seed=seed, nfkb_activation=nfkb_activation, oxygen=oxygen,
         drug_kill=drug_kill, init_resting=init_resting, kill_prob_m1=kill_prob_m1,
@@ -181,5 +184,5 @@ def granuloma_abm(core=None, *, grid_size=40, seed=0, nfkb_activation=0.5, oxyge
         load_driven_tnf=load_driven_tnf, tnf_load_ref=tnf_load_ref,
         reversible_polarization=reversible_polarization, repol_prob=repol_prob,
         continuous_polarization=continuous_polarization, polar_relax=polar_relax, polar_stim_k=polar_stim_k,
-        polar_rest_band=polar_rest_band,
+        polar_rest_band=polar_rest_band, polar_decay_frac=polar_decay_frac,
     )
